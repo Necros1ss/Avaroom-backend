@@ -1,6 +1,8 @@
 const dotenv = require('dotenv');
+const path = require('path');
 
-dotenv.config();
+const envFile = process.env.ENV_FILE || (process.env.NODE_ENV === 'test' ? '.env.test.local' : '.env');
+dotenv.config({ path: path.resolve(process.cwd(), envFile) });
 
 module.exports = {
   PORT: parseInt(process.env.PORT, 10) || 3000,
