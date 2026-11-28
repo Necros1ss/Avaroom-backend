@@ -8,6 +8,8 @@ const RoomImage = require('./RoomImage');
 const Amenity = require('./Amenity');
 const SavedRoom = require('./SavedRoom');
 const Appointment = require('./Appointment');
+const Conversation = require('./Conversation');
+const Message = require('./Message');
 
 // Room <-> User (Landlord)
 User.hasMany(Room, { as: 'rooms', foreignKey: 'landlord_id', onDelete: 'CASCADE' });
@@ -66,6 +68,27 @@ Appointment.belongsTo(User, { as: 'landlord', foreignKey: 'landlord_id' });
 Room.hasMany(Appointment, { as: 'appointments', foreignKey: 'room_id', onDelete: 'CASCADE' });
 Appointment.belongsTo(Room, { as: 'room', foreignKey: 'room_id' });
 
+// Conversation associations (Chat sinh viên <-> chủ trọ)
+// User (Student) <-> Conversation
+User.hasMany(Conversation, { as: 'studentConversations', foreignKey: 'student_id', onDelete: 'CASCADE' });
+Conversation.belongsTo(User, { as: 'student', foreignKey: 'student_id' });
+
+// User (Landlord) <-> Conversation
+User.hasMany(Conversation, { as: 'landlordConversations', foreignKey: 'landlord_id', onDelete: 'CASCADE' });
+Conversation.belongsTo(User, { as: 'landlord', foreignKey: 'landlord_id' });
+
+// Room <-> Conversation
+Room.hasMany(Conversation, { as: 'conversations', foreignKey: 'room_id', onDelete: 'SET NULL' });
+Conversation.belongsTo(Room, { as: 'room', foreignKey: 'room_id' });
+
+// Conversation <-> Message
+Conversation.hasMany(Message, { as: 'messages', foreignKey: 'conversation_id', onDelete: 'CASCADE' });
+Message.belongsTo(Conversation, { as: 'conversation', foreignKey: 'conversation_id' });
+
+// User (sender) <-> Message
+User.hasMany(Message, { as: 'sentMessages', foreignKey: 'sender_id', onDelete: 'CASCADE' });
+Message.belongsTo(User, { as: 'sender', foreignKey: 'sender_id' });
+
 module.exports = {
   User,
   StudentUser,
@@ -77,4 +100,6 @@ module.exports = {
   Amenity,
   SavedRoom,
   Appointment,
+  Conversation,
+  Message,
 };
