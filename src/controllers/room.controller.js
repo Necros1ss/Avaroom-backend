@@ -46,6 +46,8 @@ const formatRoomForApp = (room) => {
     has_security: hasSecurity,
     thumbnail_url: thumbnailUrl,
     image_urls: imageUrls,
+    latitude: Number(plain.latitude) || 0,
+    longitude: Number(plain.longitude) || 0,
     status: plain.room_status,
     average_rating: 4.8,
     review_count: plain.view_count || 1,
