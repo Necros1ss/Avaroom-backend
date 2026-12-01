@@ -4,7 +4,7 @@ const env = require('../config/env');
 const transporter = nodemailer.createTransport({
   host: env.EMAIL_HOST,
   port: env.EMAIL_PORT,
-  secure: false, // true nếu dùng port 465, false cho port 587
+  secure: env.EMAIL_PORT === 465, // true nếu dùng port 465, false cho port 587
   auth: {
     user: env.EMAIL_USER,
     pass: env.EMAIL_PASS,
@@ -32,7 +32,16 @@ const sendOtpMail = async (toEmail, otpCode) => {
     `,
   };
 
-  return transporter.sendMail(mailOptions);
+  try {
+    const info = await transporter.sendMail(mailOptions);
+    if (env.NODE_ENV !== 'production') {
+      console.log(`📧 [MailService] OTP email sent to ${toEmail} (messageId: ${info.messageId})`);
+    }
+    return info;
+  } catch (error) {
+    console.error('❌ [sendOtpMail Error]:', error.message);
+    throw error;
+  }
 };
 
 module.exports = { sendOtpMail };
