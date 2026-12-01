@@ -1,5 +1,8 @@
 const { Appointment, Room, RoomImage, User, LandlordUser } = require('../models');
-const { Op } = require('sequelize');
+const { sequelize } = require('../config/database');
+
+const isPositiveInt = (val) => /^\d+$/.test(String(val)) && Number(val) > 0;
+const VALID_APPOINTMENT_STATUSES = ['PENDING', 'CONFIRMED', 'REJECTED', 'CANCELLED', 'COMPLETED'];
 
 /**
  * GET /api/landlord/appointments
@@ -11,12 +14,24 @@ const getLandlordAppointments = async (req, res, next) => {
     const landlordId = req.user.id;
     const { status, page = 1, limit = 10, room_id } = req.query;
 
-    const limitNum = Math.max(1, parseInt(limit) || 10);
-    const pageNum = Math.max(1, parseInt(page) || 1);
+    const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || 10));
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const offset = (pageNum - 1) * limitNum;
 
-    // Verify room belongs to landlord if room_id provided
-    if (room_id) {
+    if (status && !VALID_APPOINTMENT_STATUSES.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Trạng thái lịch hẹn không hợp lệ',
+      });
+    }
+
+    if (room_id !== undefined && room_id !== '') {
+      if (!isPositiveInt(room_id)) {
+        return res.status(400).json({
+          success: false,
+          message: 'room_id không hợp lệ',
+        });
+      }
       const room = await Room.findOne({ where: { id: room_id, landlord_id: landlordId } });
       if (!room) {
         return res.status(404).json({
@@ -111,6 +126,13 @@ const getLandlordAppointmentDetail = async (req, res, next) => {
     const landlordId = req.user.id;
     const { id } = req.params;
 
+    if (!isPositiveInt(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'ID lịch hẹn không hợp lệ',
+      });
+    }
+
     const appointment = await Appointment.findOne({
       where: { id, landlord_id: landlordId },
       include: [
@@ -183,6 +205,13 @@ const confirmAppointment = async (req, res, next) => {
     const landlordId = req.user.id;
     const { id } = req.params;
 
+    if (!isPositiveInt(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'ID lịch hẹn không hợp lệ',
+      });
+    }
+
     const appointment = await Appointment.findOne({
       where: { id, landlord_id: landlordId },
     });
@@ -224,7 +253,14 @@ const rejectAppointment = async (req, res, next) => {
   try {
     const landlordId = req.user.id;
     const { id } = req.params;
-    const { rejection_reason } = req.body;
+    const { rejection_reason } = req.body || {};
+
+    if (!isPositiveInt(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'ID lịch hẹn không hợp lệ',
+      });
+    }
 
     const appointment = await Appointment.findOne({
       where: { id, landlord_id: landlordId },
@@ -301,12 +337,17 @@ const getLandlordProfile = async (req, res, next) => {
  * Cập nhật profile của chủ trọ
  */
 const updateLandlordProfile = async (req, res, next) => {
+  const transaction = await sequelize.transaction();
   try {
     const landlordId = req.user.id;
-    const { full_name, phone_number, avatar_url, contact_address } = req.body;
+    const { full_name, phone_number, avatar_url, contact_address } = req.body || {};
 
-    const landlord = await User.findOne({ where: { id: landlordId, role: 'LANDLORD' } });
+    const landlord = await User.findOne({
+      where: { id: landlordId, role: 'LANDLORD' },
+      transaction,
+    });
     if (!landlord) {
+      await transaction.rollback();
       return res.status(404).json({
         success: false,
         message: 'Không tìm thấy thông tin chủ trọ',
@@ -316,24 +357,42 @@ const updateLandlordProfile = async (req, res, next) => {
     if (full_name !== undefined) landlord.full_name = full_name;
     if (phone_number !== undefined) landlord.phone_number = phone_number;
     if (avatar_url !== undefined) landlord.avatar_url = avatar_url;
-    await landlord.save();
+    await landlord.save({ transaction });
 
-    let landlordProfile = await LandlordUser.findOne({ where: { user_id: landlordId } });
+    let landlordProfile = await LandlordUser.findOne({
+      where: { user_id: landlordId },
+      transaction,
+    });
     if (contact_address !== undefined) {
       if (landlordProfile) {
         landlordProfile.contact_address = contact_address;
-        await landlordProfile.save();
+        await landlordProfile.save({ transaction });
       } else {
-        landlordProfile = await LandlordUser.create({ user_id: landlordId, contact_address });
+        landlordProfile = await LandlordUser.create(
+          { user_id: landlordId, contact_address },
+          { transaction }
+        );
       }
     }
+
+    await transaction.commit();
 
     return res.json({
       success: true,
       message: 'Cập nhật thông tin thành công',
-      data: landlord,
+      data: {
+        ...landlord.toJSON(),
+        contact_address: landlordProfile ? landlordProfile.contact_address : null,
+      },
     });
   } catch (error) {
+    await transaction.rollback();
+    if (error.name === 'SequelizeUniqueConstraintError') {
+      return res.status(409).json({
+        success: false,
+        message: 'Số điện thoại đã được sử dụng bởi tài khoản khác',
+      });
+    }
     console.error('❌ [updateLandlordProfile Error]:', error);
     next(error);
   }

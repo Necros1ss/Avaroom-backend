@@ -90,6 +90,10 @@ Message.belongsTo(Conversation, { as: 'conversation', foreignKey: 'conversation_
 User.hasMany(Message, { as: 'sentMessages', foreignKey: 'sender_id', onDelete: 'CASCADE' });
 Message.belongsTo(User, { as: 'sender', foreignKey: 'sender_id' });
 
+// User <-> LandlordUser (1-1)
+User.hasOne(LandlordUser, { as: 'landlordProfile', foreignKey: 'user_id', onDelete: 'CASCADE' });
+LandlordUser.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
+
 module.exports = {
   User,
   StudentUser,
