@@ -1,4 +1,5 @@
 const express = require('express');
+const http = require('http');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
@@ -6,9 +7,11 @@ const morgan = require('morgan');
 const env = require('./config/env');
 const { connectDB } = require('./config/database');
 const { errorHandler, notFound } = require('./middleware/errorHandler');
+const initSocket = require('./socket');
 
 // Routes
 const authRoutes = require('./routes/auth.routes');
+const chatRoutes = require('./routes/chat.routes');
 const landlordRoutes = require('./routes/landlord.routes');
 const roomRoutes = require('./routes/room.routes');
 const studentRoutes = require('./routes/student.routes');
@@ -17,8 +20,10 @@ const chatRoutes = require('./routes/chat.routes');
 const app = express();
 app.set('trust proxy', 1);
 
-// Tin tưởng proxy (Nginx Reverse Proxy chuyển tiếp request từ port 80 -> 3000)
-// Giúp express-rate-limit nhận diện đúng IP client qua X-Forwarded-For
+// HTTP Server dùng chung duy nhất cho Express và Socket.IO
+const server = http.createServer(app);
+const io = initSocket(server);
+app.set('io', io);
 
 // Middleware
 app.use(helmet());
@@ -46,6 +51,7 @@ app.get('/api/health', (req, res) => {
 
 // Mount Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/chat', chatRoutes);
 app.use('/api/landlord', landlordRoutes);
 app.use('/api/rooms', roomRoutes);
 app.use('/api/student', studentRoutes);
@@ -61,12 +67,13 @@ const startServer = async () => {
     await connectDB();
 
     const PORT = env.PORT || 3000;
-    app.listen(PORT, () => {
+    server.listen(PORT, () => {
       console.log('');
       console.log('🛡️  ═══════════════════════════════════════════════');
       console.log(`🚀 Avaroom Auth Service (PostgreSQL) đang chạy!`);
       console.log(`📍 URL: http://localhost:${PORT}`);
       console.log(`🔑 Auth Endpoint: http://localhost:${PORT}/api/auth`);
+      console.log(`💬 Chat Realtime (Socket.IO): Ready on port ${PORT}`);
       console.log(`❤️  Health: http://localhost:${PORT}/api/health`);
       console.log('🛡️  ═══════════════════════════════════════════════');
       console.log('');
@@ -78,5 +85,8 @@ const startServer = async () => {
 };
 
 startServer();
+
+app.server = server;
+app.io = io;
 
 module.exports = app;

@@ -1,37 +1,39 @@
 const { DataTypes, Model } = require('sequelize');
 const { sequelize } = require('../config/database');
 
-/**
- * Model Message - Khớp với bảng messages trong schema.sql
- * Tin nhắn đơn giản (text) giữa sinh viên và chủ trọ trong một conversation.
+/*
+ * Tin nhắn là bất biến (immutable), chỉ tạo và đọc, không có updated_at
  */
 class Message extends Model {}
 
 Message.init(
   {
-    id: { type: DataTypes.BIGINT, autoIncrement: true, primaryKey: true },
+    id: {
+      type: DataTypes.BIGINT,
+      autoIncrement: true,
+      primaryKey: true,
+    },
     conversation_id: {
       type: DataTypes.BIGINT,
       allowNull: false,
-      references: { model: 'conversations', key: 'id' },
+      references: {
+        model: 'conversations',
+        key: 'id',
+      },
       onDelete: 'CASCADE',
     },
     sender_id: {
       type: DataTypes.BIGINT,
       allowNull: false,
-      references: { model: 'users', key: 'id' },
+      references: {
+        model: 'users',
+        key: 'id',
+      },
       onDelete: 'CASCADE',
     },
     content: {
       type: DataTypes.TEXT,
       allowNull: false,
-      validate: {
-        notEmpty: { msg: 'Nội dung tin nhắn không được để trống' },
-        len: {
-          args: [1, 2000],
-          msg: 'Nội dung tin nhắn phải từ 1 đến 2000 ký tự',
-        },
-      },
     },
     is_read: {
       type: DataTypes.BOOLEAN,
@@ -45,11 +47,7 @@ Message.init(
     tableName: 'messages',
     timestamps: true,
     createdAt: 'created_at',
-    updatedAt: false,
-    indexes: [
-      { name: 'idx_messages_conversation', fields: ['conversation_id'] },
-      { name: 'idx_messages_created_at', fields: ['created_at'] },
-    ],
+    updatedAt: false, // Tin nhắn không có updated_at
   }
 );
 
