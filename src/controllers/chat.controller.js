@@ -8,6 +8,26 @@ const {
   RoomImage
 } = require('../models');
 
+const isPositiveInt = (val) => /^\d+$/.test(String(val)) && Number(val) > 0;
+
+const getConversationMeta = async (conversationId, currentUserId) => {
+  const [unreadCount, latestMessage] = await Promise.all([
+    Message.count({
+      where: {
+        conversation_id: conversationId,
+        sender_id: { [Op.ne]: currentUserId },
+        is_read: false,
+      },
+    }),
+    Message.findOne({
+      where: { conversation_id: conversationId },
+      order: [['created_at', 'DESC'], ['id', 'DESC']],
+      attributes: ['id', 'conversation_id', 'sender_id', 'content', 'is_read', 'created_at'],
+    }),
+  ]);
+  return { unreadCount, latestMessage };
+};
+
 /**
  * Helper: Format thông tin phòng trọ cho cuộc trò chuyện
  */
@@ -204,10 +224,11 @@ const createOrGetConversation = async (req, res, next) => {
     });
 
     if (conversation) {
+      const { unreadCount, latestMessage } = await getConversationMeta(conversation.id, studentId);
       return res.status(200).json({
         success: true,
         message: 'Lấy cuộc trò chuyện thành công',
-        data: formatConversationForUser(conversation, studentId),
+        data: formatConversationForUser(conversation, studentId, unreadCount, latestMessage),
       });
     }
 
@@ -238,10 +259,11 @@ const createOrGetConversation = async (req, res, next) => {
         });
 
         if (conversation) {
+          const { unreadCount, latestMessage } = await getConversationMeta(conversation.id, studentId);
           return res.status(200).json({
             success: true,
             message: 'Lấy cuộc trò chuyện thành công',
-            data: formatConversationForUser(conversation, studentId),
+            data: formatConversationForUser(conversation, studentId, unreadCount, latestMessage),
           });
         }
       }
@@ -397,7 +419,7 @@ const getConversationDetail = async (req, res, next) => {
     const currentUserId = req.userId;
     const { conversationId } = req.params;
 
-    if (!conversationId || isNaN(parseInt(conversationId, 10))) {
+    if (!isPositiveInt(conversationId)) {
       return res.status(400).json({
         success: false,
         message: 'conversationId không hợp lệ',
@@ -482,7 +504,7 @@ const sendMessage = async (req, res, next) => {
     const { conversationId } = req.params;
     const { content } = req.body;
 
-    if (!conversationId || isNaN(parseInt(conversationId, 10))) {
+    if (!isPositiveInt(conversationId)) {
       return res.status(400).json({
         success: false,
         message: 'conversationId không hợp lệ',
@@ -611,7 +633,7 @@ const getMessages = async (req, res, next) => {
     const { conversationId } = req.params;
     const { page = 1, limit = 20 } = req.query;
 
-    if (!conversationId || isNaN(parseInt(conversationId, 10))) {
+    if (!isPositiveInt(conversationId)) {
       return res.status(400).json({
         success: false,
         message: 'conversationId không hợp lệ',
@@ -691,7 +713,7 @@ const markMessagesAsRead = async (req, res, next) => {
     const currentUserId = req.userId;
     const { conversationId } = req.params;
 
-    if (!conversationId || isNaN(parseInt(conversationId, 10))) {
+    if (!isPositiveInt(conversationId)) {
       return res.status(400).json({
         success: false,
         message: 'conversationId không hợp lệ',
