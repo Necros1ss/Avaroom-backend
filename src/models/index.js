@@ -68,11 +68,7 @@ Appointment.belongsTo(User, { as: 'landlord', foreignKey: 'landlord_id' });
 Room.hasMany(Appointment, { as: 'appointments', foreignKey: 'room_id', onDelete: 'CASCADE' });
 Appointment.belongsTo(Room, { as: 'room', foreignKey: 'room_id' });
 
-<<<<<<< HEAD
-// Conversation associations (Chat sinh viên <-> chủ trọ)
-=======
 // ─── Chat Associations ────────────────────────────────────────────────────────
->>>>>>> origin
 // User (Student) <-> Conversation
 User.hasMany(Conversation, { as: 'studentConversations', foreignKey: 'student_id', onDelete: 'CASCADE' });
 Conversation.belongsTo(User, { as: 'student', foreignKey: 'student_id' });
@@ -82,23 +78,15 @@ User.hasMany(Conversation, { as: 'landlordConversations', foreignKey: 'landlord_
 Conversation.belongsTo(User, { as: 'landlord', foreignKey: 'landlord_id' });
 
 // Room <-> Conversation
-<<<<<<< HEAD
-Room.hasMany(Conversation, { as: 'conversations', foreignKey: 'room_id', onDelete: 'SET NULL' });
-=======
 // Áp dụng onDelete: 'RESTRICT' để ngăn chặn xóa phòng làm biến đổi hội thoại có phòng thành direct chat ngoài ý muốn
 Room.hasMany(Conversation, { as: 'conversations', foreignKey: 'room_id', onDelete: 'RESTRICT' });
->>>>>>> origin
 Conversation.belongsTo(Room, { as: 'room', foreignKey: 'room_id' });
 
 // Conversation <-> Message
 Conversation.hasMany(Message, { as: 'messages', foreignKey: 'conversation_id', onDelete: 'CASCADE' });
 Message.belongsTo(Conversation, { as: 'conversation', foreignKey: 'conversation_id' });
 
-<<<<<<< HEAD
-// User (sender) <-> Message
-=======
 // User (Sender) <-> Message
->>>>>>> origin
 User.hasMany(Message, { as: 'sentMessages', foreignKey: 'sender_id', onDelete: 'CASCADE' });
 Message.belongsTo(User, { as: 'sender', foreignKey: 'sender_id' });
 
