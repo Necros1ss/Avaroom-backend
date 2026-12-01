@@ -343,20 +343,27 @@ const getConversations = async (req, res, next) => {
       unreadMap.set(String(u.conversation_id), parseInt(u.count, 10) || 0);
     });
 
-    // Lấy tin nhắn mới nhất cho từng cuộc hội thoại
-    const latestMessages = await Promise.all(
-      conversations.map(conv =>
-        Message.findOne({
-          where: { conversation_id: conv.id },
-          order: [['created_at', 'DESC'], ['id', 'DESC']],
-          attributes: ['id', 'conversation_id', 'sender_id', 'content', 'is_read', 'created_at'],
-        })
-      )
+    // Lấy tin nhắn mới nhất cho từng cuộc hội thoại (1 query duy nhất, tránh N+1)
+    const latestMessageRows = await sequelize.query(
+      `SELECT DISTINCT ON (conversation_id)
+         id, conversation_id, sender_id, content, is_read, created_at
+       FROM messages
+       WHERE conversation_id IN (:conversationIds)
+       ORDER BY conversation_id, created_at DESC, id DESC`,
+      {
+        replacements: { conversationIds },
+        type: sequelize.QueryTypes.SELECT,
+      }
     );
 
-    const formattedConversations = conversations.map((conv, idx) => {
+    const latestMessageMap = new Map();
+    latestMessageRows.forEach(msg => {
+      latestMessageMap.set(String(msg.conversation_id), msg);
+    });
+
+    const formattedConversations = conversations.map((conv) => {
       const unreadCount = unreadMap.get(String(conv.id)) || 0;
-      const latestMessage = latestMessages[idx];
+      const latestMessage = latestMessageMap.get(String(conv.id)) || null;
       return formatConversationForUser(conv, currentUserId, unreadCount, latestMessage);
     });
 
