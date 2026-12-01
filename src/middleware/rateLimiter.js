@@ -24,7 +24,20 @@ const registerLimiter = rateLimit({
   },
 });
 
+// Giới hạn cho Gửi tin nhắn chat: Tối đa 60 tin nhắn / 1 phút trên mỗi IP
+const messageLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Bạn gửi tin nhắn quá nhanh. Vui lòng thử lại sau ít giây.',
+  },
+});
+
 module.exports = {
   loginLimiter,
   registerLimiter,
+  messageLimiter,
 };
