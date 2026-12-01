@@ -9,6 +9,10 @@ const LandlordUser = require('../models/LandlordUser');
 const PasswordResetOtp = require('../models/PasswordResetOTP');
 const { sendOtpMail } = require('../services/mail.service');
 
+// Giới hạn tối đa 5 lần nhập sai OTP cho mỗi email trước khi hủy OTP hiện tại
+const OTP_MAX_ATTEMPTS = 5;
+const otpFailedAttempts = new Map();
+
 const register = async (req, res, next) => {
   const transaction = await sequelize.transaction();
   try {
@@ -23,7 +27,7 @@ const register = async (req, res, next) => {
     }
 
     const { email, password, full_name, phone_number, role, address } = req.body;
-    const userRole = role || 'STUDENT';
+    const userRole = role === 'LANDLORD' ? 'LANDLORD' : 'STUDENT';
 
     // Kiểm tra xem email đã tồn tại hay chưa
     let user = await User.findOne({
@@ -119,8 +123,9 @@ const register = async (req, res, next) => {
     }
 
     // Sinh mã OTP
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
     const expiresAtOtp = new Date(Date.now() + 10 * 60 * 1000); // 10 phút
+    otpFailedAttempts.delete(email);
 
     await PasswordResetOtp.update(
       { is_used: true },
@@ -348,8 +353,8 @@ const registerValidation = [
     .withMessage('Số điện thoại không hợp lệ'),
   body('role')
     .optional()
-    .isIn(['STUDENT', 'LANDLORD', 'ADMIN'])
-    .withMessage('Role phải là STUDENT, LANDLORD hoặc ADMIN'),
+    .isIn(['STUDENT', 'LANDLORD'])
+    .withMessage('Role phải là STUDENT hoặc LANDLORD'),
   body('address')
     .optional({ nullable: true })
     .trim(),
@@ -371,8 +376,9 @@ const forgotPassword = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Email này chưa được đăng ký tài khoản' });
     }
     // Sinh mã OTP ngẫu nhiên 6 chữ số (100000 - 999999)
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 phút
+    otpFailedAttempts.delete(email);
     // Vô hiệu hoá các OTP cũ của email này nếu còn tồn tại
     await PasswordResetOtp.update({ is_used: true }, { where: { email, is_used: false } });
     // Lưu OTP mới
@@ -408,11 +414,22 @@ const verifyOtp = async (req, res, next) => {
       order: [['created_at', 'DESC']],
     });
     if (!record || new Date() > new Date(record.expires_at)) {
+      const attempts = (otpFailedAttempts.get(email) || 0) + 1;
+      if (attempts >= OTP_MAX_ATTEMPTS) {
+        await PasswordResetOtp.update({ is_used: true }, { where: { email, is_used: false } });
+        otpFailedAttempts.delete(email);
+        return res.status(429).json({
+          success: false,
+          message: 'Bạn đã nhập sai OTP quá 5 lần. Vui lòng yêu cầu mã OTP mới.',
+        });
+      }
+      otpFailedAttempts.set(email, attempts);
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không chính xác hoặc đã hết hạn',
       });
     }
+    otpFailedAttempts.delete(email);
     // Sinh reset_token ngẫu nhiên an toàn cho luồng Quên mật khẩu
     const resetToken = crypto.randomBytes(32).toString('hex');
     await record.update({ reset_token: resetToken });

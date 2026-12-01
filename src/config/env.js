@@ -4,6 +4,10 @@ const path = require('path');
 const envFile = process.env.ENV_FILE || (process.env.NODE_ENV === 'test' ? '.env.test.local' : '.env');
 dotenv.config({ path: path.resolve(process.cwd(), envFile) });
 
+if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+  throw new Error('FATAL: JWT_SECRET environment variable must be set in production');
+}
+
 module.exports = {
   PORT: parseInt(process.env.PORT, 10) || 3000,
   NODE_ENV: process.env.NODE_ENV || 'development',
