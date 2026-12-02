@@ -8,6 +8,7 @@ const {
   getMe,
   registerValidation,
   loginValidation,
+  emailValidation,
   forgotPassword,  
   verifyOtp,       
   resetPassword,
@@ -24,8 +25,8 @@ router.post('/refresh-token', refreshToken);
 router.get('/me', auth, getMe);
 router.post('/logout', auth, logout);
 
-router.post('/forgot-password', loginLimiter, forgotPassword);
-router.post('/verify-otp', loginLimiter, verifyOtp);
+router.post('/forgot-password', loginLimiter, emailValidation, forgotPassword);
+router.post('/verify-otp', loginLimiter, emailValidation, verifyOtp);
 router.post('/reset-password', loginLimiter, resetPassword);
 
 module.exports = router;

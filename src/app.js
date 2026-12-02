@@ -15,7 +15,6 @@ const chatRoutes = require('./routes/chat.routes');
 const landlordRoutes = require('./routes/landlord.routes');
 const roomRoutes = require('./routes/room.routes');
 const studentRoutes = require('./routes/student.routes');
-const chatRoutes = require('./routes/chat.routes');
 
 const app = express();
 app.set('trust proxy', 1);

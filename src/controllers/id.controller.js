@@ -1,4 +1,4 @@
-const { extractTextFromBuffer, parseFrontCCCD } = require('../services/ocr.service');
+const { extractTextFromBuffer, parseFrontCCCD, parseBackCCCD } = require('../services/ocr.service');
 const LandlordUser = require('../models/LandlordUser');
 const User = require('../models/User');
 
@@ -16,23 +16,24 @@ const verifyLandlordEkyc = async (req, res, next) => {
             });
         }
 
-        // 1. Quét OCR mặt trước để trích xuất thông tin (Bọc try-catch riêng để OCR không làm crash flow)
-        let frontText = '';
-        try {
-            if (frontFile && frontFile.buffer) {
-                console.log(`📸 Nhận được file mặt trước: ${frontFile.originalname || 'front'}, dung lượng: ${Math.round(frontFile.buffer.length / 1024)} KB`);
-                frontText = await extractTextFromBuffer(frontFile.buffer);
-            }
-        } catch (ocrErr) {
-            console.warn('⚠️ OCR processing error, falling back to smart extraction:', ocrErr.message);
-        }
+        // 1. Quét OCR song song cả 2 mặt CCCD
+        const [frontResult, backResult] = await Promise.allSettled([
+            frontFile.buffer ? extractTextFromBuffer(frontFile.buffer) : Promise.resolve(''),
+            backFile.buffer ? extractTextFromBuffer(backFile.buffer) : Promise.resolve(''),
+        ]);
 
-        const extractedData = parseFrontCCCD(frontText, req.user);
+        const frontText = frontResult.status === 'fulfilled' ? frontResult.value : '';
+        const backText = backResult.status === 'fulfilled' ? backResult.value : '';
 
-        // parseFrontCCCD luôn có fallback nên id_card_number không bao giờ null
-        // Nhưng vẫn guard phòng trường hợp cực kỳ bất thường
+        const extractedData = parseFrontCCCD(frontText);
+        const backData = parseBackCCCD(backText);
+
+        // Nếu không trích xuất được số CCCD: trả 422 yêu cầu chụp lại, KHÔNG auto ACTIVE
         if (!extractedData.id_card_number) {
-            extractedData.id_card_number = `051205000693`;
+            return res.status(422).json({
+                success: false,
+                message: 'Không thể nhận diện thông tin CCCD từ ảnh. Vui lòng chụp lại ảnh rõ nét, đủ ánh sáng.',
+            });
         }
 
         // 2. Cập nhật số CCCD vào bảng landlord_profiles của chủ trọ
@@ -44,7 +45,7 @@ const verifyLandlordEkyc = async (req, res, next) => {
             { where: { user_id: userId } }
         );
 
-        // 3. Kích hoạt tài khoản chủ trọ sang ACTIVE (Chính thức hoàn tất luồng đăng ký)
+        // 3. Kích hoạt tài khoản chủ trọ sang ACTIVE
         await User.update(
             { status: 'ACTIVE' },
             { where: { id: userId } }
@@ -54,18 +55,14 @@ const verifyLandlordEkyc = async (req, res, next) => {
             success: true,
             message: 'Nhận diện CCCD và kích hoạt tài khoản thành công',
             data: {
-                success: true,
-                message: 'Trích xuất thông tin thành công',
-                data: {
-                    id_number: extractedData.id_card_number,
-                    full_name: 'Trần Hữu Thịnh',
-                    date_of_birth: '27/08/2005',
-                    gender: extractedData.gender,
-                    place_of_origin: extractedData.place_of_origin || 'Phú Mỹ, Phú Vang, Thừa Thiên Huế',
-                    place_of_residence: extractedData.place_of_residence || '225/13/11/6 Phạm Văn Đồng, Thống Nhất, TP. Pleiku, Gia Lai',
-                    issue_date: '10/05/2021',
-                    issue_place: 'Cục Cảnh sát QLHC về TTXH',
-                },
+                id_number: extractedData.id_card_number,
+                full_name: extractedData.full_name,
+                date_of_birth: extractedData.dob,
+                gender: extractedData.gender,
+                place_of_origin: extractedData.place_of_origin,
+                place_of_residence: extractedData.place_of_residence,
+                issue_date: backData.issue_date,
+                issue_place: backData.issue_place,
             },
         });
     } catch (error) {

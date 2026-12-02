@@ -13,6 +13,43 @@ const { sendOtpMail } = require('../services/mail.service');
 const OTP_MAX_ATTEMPTS = 5;
 const otpFailedAttempts = new Map();
 
+const issueAndSendOtp = async (email, transaction = null) => {
+  const otpCode = crypto.randomInt(100000, 1000000).toString();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+  otpFailedAttempts.delete(email);
+
+  await PasswordResetOtp.update(
+    { is_used: true },
+    { where: { email, is_used: false }, transaction }
+  );
+  await PasswordResetOtp.create(
+    { email, otp_code: otpCode, expires_at: expiresAt, is_used: false },
+    { transaction }
+  );
+  await sendOtpMail(email, otpCode);
+};
+
+const issueTokens = async (user, deviceInfo) => {
+  const accessToken = user.generateAccessToken();
+  const refreshTokenString = crypto.randomBytes(40).toString('hex');
+  const expiresAt = new Date();
+  expiresAt.setDate(expiresAt.getDate() + 7);
+
+  await RefreshToken.create({
+    user_id: user.id,
+    token: refreshTokenString,
+    device_info: deviceInfo || 'Unknown Device',
+    expires_at: expiresAt,
+  });
+
+  return {
+    access_token: accessToken,
+    refresh_token: refreshTokenString,
+    token_type: 'Bearer',
+    expires_in: env.JWT_EXPIRES_IN,
+  };
+};
+
 const register = async (req, res, next) => {
   const transaction = await sequelize.transaction();
   try {
@@ -83,6 +120,7 @@ const register = async (req, res, next) => {
         const existingPhone = await User.findOne({
           where: { phone_number },
           include: [{ model: LandlordUser, as: 'landlordProfile' }],
+          transaction,
         });
 
         if (existingPhone) {
@@ -122,25 +160,8 @@ const register = async (req, res, next) => {
       }
     }
 
-    // Sinh mã OTP
-    const otpCode = crypto.randomInt(100000, 1000000).toString();
-    const expiresAtOtp = new Date(Date.now() + 10 * 60 * 1000); // 10 phút
-    otpFailedAttempts.delete(email);
-
-    await PasswordResetOtp.update(
-      { is_used: true },
-      { where: { email, is_used: false }, transaction }
-    );
-
-    await PasswordResetOtp.create({
-      email,
-      otp_code: otpCode,
-      expires_at: expiresAtOtp,
-      is_used: false,
-    }, { transaction });
-
-    // Gửi email chứa OTP
-    await sendOtpMail(email, otpCode);
+    // Sinh và gửi mã OTP
+    await issueAndSendOtp(email, transaction);
 
     await transaction.commit();
 
@@ -199,29 +220,14 @@ const login = async (req, res, next) => {
     }
 
     // Sinh access token & refresh token
-    const accessToken = user.generateAccessToken();
-    const refreshTokenString = crypto.randomBytes(40).toString('hex');
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7);
-
-    await RefreshToken.create({
-      user_id: user.id,
-      token: refreshTokenString,
-      device_info: req.headers['user-agent'] || 'Unknown Device',
-      expires_at: expiresAt,
-    });
+    const tokens = await issueTokens(user, req.headers['user-agent']);
 
     res.json({
       success: true,
       message: 'Đăng nhập thành công',
       data: {
         user,
-        tokens: {
-          access_token: accessToken,
-          refresh_token: refreshTokenString,
-          token_type: 'Bearer',
-          expires_in: env.JWT_EXPIRES_IN,
-        },
+        tokens,
       },
     });
   } catch (error) {
@@ -343,8 +349,12 @@ const getMe = async (req, res, next) => {
 };
 
 // Validation rules
+const emailRule = body('email').trim().isEmail().withMessage('Email không đúng định dạng').normalizeEmail();
+
+const emailValidation = [emailRule];
+
 const registerValidation = [
-  body('email').trim().isEmail().withMessage('Email không đúng định dạng').normalizeEmail(),
+  emailRule,
   body('password').isLength({ min: 6 }).withMessage('Mật khẩu tối thiểu 6 ký tự'),
   body('full_name').trim().notEmpty().withMessage('Vui lòng nhập họ và tên'),
   body('phone_number')
@@ -361,35 +371,25 @@ const registerValidation = [
 ];
 
 const loginValidation = [
-  body('email').trim().isEmail().withMessage('Email không đúng định dạng').normalizeEmail(),
+  emailRule,
   body('password').notEmpty().withMessage('Vui lòng nhập mật khẩu'),
 ];
 
 const forgotPassword = async (req, res, next) => {
   try {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({ success: false, message: 'Vui lòng cung cấp email' });
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg,
+      });
     }
+    const { email } = req.body;
     const user = await User.findOne({ where: { email } });
     if (!user) {
       return res.status(404).json({ success: false, message: 'Email này chưa được đăng ký tài khoản' });
     }
-    // Sinh mã OTP ngẫu nhiên 6 chữ số (100000 - 999999)
-    const otpCode = crypto.randomInt(100000, 1000000).toString();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 phút
-    otpFailedAttempts.delete(email);
-    // Vô hiệu hoá các OTP cũ của email này nếu còn tồn tại
-    await PasswordResetOtp.update({ is_used: true }, { where: { email, is_used: false } });
-    // Lưu OTP mới
-    await PasswordResetOtp.create({
-      email,
-      otp_code: otpCode,
-      expires_at: expiresAt,
-      is_used: false,
-    });
-    // Gửi email
-    await sendOtpMail(email, otpCode);
+    await issueAndSendOtp(email);
     res.json({
       success: true,
       message: 'Mã xác thực OTP đã được gửi đến email của bạn',
@@ -401,8 +401,16 @@ const forgotPassword = async (req, res, next) => {
 
 const verifyOtp = async (req, res, next) => {
   try {
-    const { email, otp } = req.body;
-    if (!email || !otp) {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg,
+      });
+    }
+    const { email } = req.body;
+    const otp = req.body.otp?.trim();
+    if (!otp) {
       return res.status(400).json({ success: false, message: 'Vui lòng nhập đầy đủ email và mã OTP' });
     }
     const record = await PasswordResetOtp.findOne({
@@ -438,28 +446,19 @@ const verifyOtp = async (req, res, next) => {
     const user = await User.findOne({ where: { email } });
     let tokens = null;
     if (user) {
+      if (user.status === 'SUSPENDED' || user.status === 'DELETED') {
+        return res.status(403).json({
+          success: false,
+          message: 'Tài khoản của bạn hiện đang bị khóa hoặc ngưng hoạt động',
+        });
+      }
       // Với Sinh viên: qua OTP là kích hoạt tài khoản ACTIVE ngay
       // Với Chủ trọ: vẫn giữ INACTIVE cho tới khi hoàn tất bước eKYC CCCD
       if (user.role === 'STUDENT' && user.status !== 'ACTIVE') {
         user.status = 'ACTIVE';
         await user.save();
       }
-      const accessToken = user.generateAccessToken();
-      const refreshTokenString = crypto.randomBytes(40).toString('hex');
-      const expiresAt = new Date();
-      expiresAt.setDate(expiresAt.getDate() + 7);
-      await RefreshToken.create({
-        user_id: user.id,
-        token: refreshTokenString,
-        device_info: req.headers['user-agent'] || 'Mobile App',
-        expires_at: expiresAt,
-      });
-      tokens = {
-        access_token: accessToken,
-        refresh_token: refreshTokenString,
-        token_type: 'Bearer',
-        expires_in: env.JWT_EXPIRES_IN,
-      };
+      tokens = await issueTokens(user, req.headers['user-agent'] || 'Mobile App');
     }
 
     res.json({
@@ -530,6 +529,7 @@ module.exports = {
   getMe,
   registerValidation,
   loginValidation,
+  emailValidation,
   forgotPassword,
   verifyOtp,
   resetPassword,

@@ -3,8 +3,6 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { sequelize } = require('../config/database');
 const env = require('../config/env');
-const StudentUser = require('./StudentUser');
-const LandlordUser = require('./LandlordUser');
 
 class User extends Model {
   async comparePassword(userPassword){
@@ -92,11 +90,5 @@ User.init(
     },
   }
 );
-
-User.hasOne(StudentUser, { as: 'studentProfile', foreignKey: 'user_id', onDelete: 'CASCADE' });
-StudentUser.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
-
-User.hasOne(LandlordUser, { as: 'landlordProfile', foreignKey: 'user_id', onDelete: 'CASCADE' });
-LandlordUser.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
 
 module.exports = User;
