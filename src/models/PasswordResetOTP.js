@@ -31,6 +31,11 @@ PasswordResetOtp.init(
       type: DataTypes.BOOLEAN,
       defaultValue: false,
     },
+    failed_attempts: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
+    },
   },
   {
     sequelize,

@@ -9,14 +9,12 @@ const LandlordUser = require('../models/LandlordUser');
 const PasswordResetOtp = require('../models/PasswordResetOTP');
 const { sendOtpMail } = require('../services/mail.service');
 
-// Giới hạn tối đa 5 lần nhập sai OTP cho mỗi email trước khi hủy OTP hiện tại
+// Giới hạn tối đa 5 lần nhập sai OTP cho mỗi lần phát hành
 const OTP_MAX_ATTEMPTS = 5;
-const otpFailedAttempts = new Map();
 
 const issueAndSendOtp = async (email, transaction = null) => {
   const otpCode = crypto.randomInt(100000, 1000000).toString();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-  otpFailedAttempts.delete(email);
 
   await PasswordResetOtp.update(
     { is_used: true },
@@ -416,29 +414,32 @@ const verifyOtp = async (req, res, next) => {
     const record = await PasswordResetOtp.findOne({
       where: {
         email,
-        otp_code: otp,
         is_used: false,
         reset_token: null,
       },
       order: [['created_at', 'DESC']],
     });
     if (!record || new Date() > new Date(record.expires_at)) {
-      const attempts = (otpFailedAttempts.get(email) || 0) + 1;
-      if (attempts >= OTP_MAX_ATTEMPTS) {
-        await PasswordResetOtp.update({ is_used: true }, { where: { email, is_used: false } });
-        otpFailedAttempts.delete(email);
-        return res.status(429).json({
-          success: false,
-          message: 'Bạn đã nhập sai OTP quá 5 lần. Vui lòng yêu cầu mã OTP mới.',
-        });
-      }
-      otpFailedAttempts.set(email, attempts);
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không chính xác hoặc đã hết hạn',
       });
     }
-    otpFailedAttempts.delete(email);
+    if (record.otp_code !== otp) {
+      await record.increment('failed_attempts');
+      await record.reload();
+      if (record.failed_attempts >= OTP_MAX_ATTEMPTS) {
+        await record.update({ is_used: true });
+        return res.status(429).json({
+          success: false,
+          message: 'Bạn đã nhập sai OTP quá 5 lần. Vui lòng yêu cầu mã OTP mới.',
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: 'Mã OTP không chính xác hoặc đã hết hạn',
+      });
+    }
     // Sinh reset_token ngẫu nhiên an toàn cho luồng Quên mật khẩu
     const resetToken = crypto.randomBytes(32).toString('hex');
     await record.update({ reset_token: resetToken });
