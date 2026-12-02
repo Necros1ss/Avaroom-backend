@@ -418,6 +418,7 @@ const verifyOtp = async (req, res, next) => {
         email,
         otp_code: otp,
         is_used: false,
+        reset_token: null,
       },
       order: [['created_at', 'DESC']],
     });
