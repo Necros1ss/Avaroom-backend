@@ -1,6 +1,7 @@
 const { Server } = require('socket.io');
 const socketAuth = require('./socketAuth');
 const registerChatHandlers = require('./chatHandler');
+const { markUserPendingDelivered } = require('./deliveryHelper');
 
 /**
  * Khởi tạo và cấu hình Socket.IO server gắn vào chung một HTTP server của Express
@@ -32,6 +33,9 @@ const initSocket = (httpServer) => {
     // Tự động tham gia personal room định danh user_<userId>
     const personalRoom = `user_${userId}`;
     socket.join(personalRoom);
+
+    // Đánh dấu đã nhận các tin nhắn đang chờ ngay khi user kết nối online
+    markUserPendingDelivered(io, userId);
 
     // Đăng ký các handler xử lý nghiệp vụ Chat
     registerChatHandlers(io, socket);

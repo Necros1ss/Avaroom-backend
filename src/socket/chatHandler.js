@@ -1,6 +1,11 @@
 const { Op } = require('sequelize');
 const { sequelize } = require('../config/database');
 const { Conversation, Message } = require('../models');
+const {
+  isUserOnline,
+  emitDeliveredReceipt,
+  markConversationDelivered,
+} = require('./deliveryHelper');
 
 // In-memory Rate Limiting cho sự kiện gửi tin nhắn: tối đa 5 tin trong 2 giây (2000ms)
 const rateLimitMap = new Map();
@@ -226,6 +231,12 @@ const registerChatHandlers = (io, socket) => {
         });
       }
 
+      // Xác định ID người nhận và kiểm tra đang online hay không để đánh dấu Đã nhận
+      const recipientId = (Number(conversation.student_id) === Number(currentUserId))
+        ? Number(conversation.landlord_id)
+        : Number(conversation.student_id);
+      const delivered = await isUserOnline(io, recipientId);
+
       // 4. Thực thi transaction lưu tin nhắn và cập nhật last_message_at
       const transaction = await sequelize.transaction();
       let createdMessage;
@@ -235,6 +246,7 @@ const registerChatHandlers = (io, socket) => {
             conversation_id: conversation.id,
             sender_id: currentUserId, // TUYỆT ĐỐI lấy từ socket.data.userId đã xác thực
             content: trimmedContent,
+            is_delivered: delivered,
             is_read: false,
           },
           { transaction }
@@ -261,14 +273,10 @@ const registerChatHandlers = (io, socket) => {
         conversation_id: createdMessage.conversation_id,
         sender_id: createdMessage.sender_id,
         content: createdMessage.content,
-        is_read: createdMessage.is_read,
+        is_delivered: Boolean(createdMessage.is_delivered),
+        is_read: Boolean(createdMessage.is_read),
         created_at: createdMessage.created_at,
       };
-
-      // Xác định ID người nhận
-      const recipientId = (Number(conversation.student_id) === Number(currentUserId))
-        ? Number(conversation.landlord_id)
-        : Number(conversation.student_id);
 
       // 5. Emit realtime events SAU KHI TRANSACTION COMMIT THÀNH CÔNG
       // Emit 'new_message' tới room conversation
@@ -281,9 +289,15 @@ const registerChatHandlers = (io, socket) => {
           id: createdMessage.id,
           content: createdMessage.content,
           sender_id: createdMessage.sender_id,
+          is_delivered: Boolean(createdMessage.is_delivered),
+          is_read: Boolean(createdMessage.is_read),
           created_at: createdMessage.created_at,
         },
       });
+
+      if (delivered) {
+        emitDeliveredReceipt(io, conversation.id, recipientId, currentUserId);
+      }
 
       // 6. Trả lời acknowledgement cho người gửi
       return safeAck(ack, {
@@ -344,12 +358,15 @@ const registerChatHandlers = (io, socket) => {
 
       // Cập nhật các tin do ĐỐI PHƯƠNG gửi mà chưa đọc (TUYỆT ĐỐI không đánh dấu tin của chính mình)
       const [updatedCount] = await Message.update(
-        { is_read: true },
+        { is_delivered: true, is_read: true },
         {
           where: {
             conversation_id: conversation.id,
             sender_id: { [Op.ne]: currentUserId },
-            is_read: false,
+            [Op.or]: [
+              { is_read: false },
+              { is_delivered: false },
+            ],
           },
         }
       );
@@ -360,8 +377,13 @@ const registerChatHandlers = (io, socket) => {
         read_at: new Date().toISOString(),
       };
 
-      // Broadcast sự kiện 'messages_read' tới conversation room
+      const otherUserId = Number(conversation.student_id) === Number(currentUserId)
+        ? Number(conversation.landlord_id)
+        : Number(conversation.student_id);
+
+      // Broadcast sự kiện 'messages_read' tới conversation room và personal room của đối phương
       io.to(`conversation_${conversation.id}`).emit('messages_read', readPayload);
+      io.to(`user_${otherUserId}`).emit('messages_read', readPayload);
 
       // Cập nhật unread count cho chính người vừa đọc qua personal room
       if (updatedCount > 0) {
@@ -386,6 +408,31 @@ const registerChatHandlers = (io, socket) => {
         error: 'INTERNAL_ERROR',
         message: 'Lỗi máy chủ khi cập nhật trạng thái đã đọc',
       });
+    }
+  });
+
+  /**
+   * 5. EVENT: mark_delivered
+   * Client xác nhận đã nhận tin nhắn trong cuộc trò chuyện
+   */
+  socket.on('mark_delivered', async (payload, ack) => {
+    try {
+      const conversationId = payload ? parseInt(payload.conversation_id, 10) : NaN;
+      if (isNaN(conversationId) || conversationId <= 0) {
+        return safeAck(ack, { success: false, error: 'BAD_REQUEST' });
+      }
+      const conversation = await Conversation.findByPk(conversationId);
+      if (!conversation) {
+        return safeAck(ack, { success: false, error: 'NOT_FOUND' });
+      }
+      if (Number(conversation.student_id) !== Number(currentUserId)
+          && Number(conversation.landlord_id) !== Number(currentUserId)) {
+        return safeAck(ack, { success: false, error: 'FORBIDDEN' });
+      }
+      const updatedCount = await markConversationDelivered(io, conversation, currentUserId);
+      return safeAck(ack, { success: true, data: { conversation_id: conversationId, updated_count: updatedCount } });
+    } catch (error) {
+      return safeAck(ack, { success: false, error: 'INTERNAL_ERROR' });
     }
   });
 

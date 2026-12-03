@@ -35,6 +35,11 @@ Message.init(
       type: DataTypes.TEXT,
       allowNull: false,
     },
+    is_delivered: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
     is_read: {
       type: DataTypes.BOOLEAN,
       allowNull: false,
