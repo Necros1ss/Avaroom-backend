@@ -1,4 +1,5 @@
 const { extractTextFromBuffer, parseFrontCCCD, parseBackCCCD } = require('../services/ocr.service');
+const { sequelize } = require('../config/database');
 const LandlordUser = require('../models/LandlordUser');
 const User = require('../models/User');
 
@@ -41,20 +42,23 @@ const verifyLandlordEkyc = async (req, res, next) => {
             });
         }
 
-        // 2. Cập nhật số CCCD vào bảng landlord_profiles của chủ trọ
+        // 2. Cập nhật CCCD và kích hoạt tài khoản chủ trọ trong 1 transaction
         const userId = req.user.id;
-        await LandlordUser.update(
-            {
-                identity_card_number: extractedData.id_card_number,
-            },
-            { where: { user_id: userId } }
-        );
-
-        // 3. Kích hoạt tài khoản chủ trọ sang ACTIVE
-        await User.update(
-            { status: 'ACTIVE' },
-            { where: { id: userId } }
-        );
+        const transaction = await sequelize.transaction();
+        try {
+            await LandlordUser.update(
+                { identity_card_number: extractedData.id_card_number },
+                { where: { user_id: userId }, transaction }
+            );
+            await User.update(
+                { status: 'ACTIVE' },
+                { where: { id: userId }, transaction }
+            );
+            await transaction.commit();
+        } catch (txError) {
+            await transaction.rollback();
+            throw txError;
+        }
 
         return res.json({
             success: true,

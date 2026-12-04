@@ -45,6 +45,7 @@ const getSavedRooms = async (req, res, next) => {
       order: [['created_at', 'DESC']],
       limit: limitNum,
       offset,
+      distinct: true,
     });
 
     const data = savedRecords

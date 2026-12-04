@@ -278,6 +278,7 @@ const getMyAppointments = async (req, res, next) => {
       ],
       limit: limitNum,
       offset,
+      distinct: true,
     });
 
     const data = appointments.map((item) => {

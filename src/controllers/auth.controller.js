@@ -428,9 +428,11 @@ const forgotPassword = async (req, res, next) => {
 };
 
 const verifyOtp = async (req, res, next) => {
+  const transaction = await sequelize.transaction();
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
+      await transaction.rollback();
       return res.status(400).json({
         success: false,
         message: errors.array()[0].msg,
@@ -439,6 +441,7 @@ const verifyOtp = async (req, res, next) => {
     const { email } = req.body;
     const otp = req.body.otp?.trim();
     if (!otp) {
+      await transaction.rollback();
       return res.status(400).json({ success: false, message: 'Vui lòng nhập đầy đủ email và mã OTP' });
     }
     const record = await PasswordResetOtp.findOne({
@@ -448,18 +451,28 @@ const verifyOtp = async (req, res, next) => {
         reset_token: null,
       },
       order: [['created_at', 'DESC']],
+      lock: transaction.LOCK.UPDATE,
+      transaction,
     });
     if (!record || new Date() > new Date(record.expires_at)) {
+      await transaction.rollback();
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không chính xác hoặc đã hết hạn',
       });
     }
     if (record.otp_code !== otp) {
-      await record.increment('failed_attempts');
-      await record.reload();
-      if (record.failed_attempts >= OTP_MAX_ATTEMPTS) {
-        await record.update({ is_used: true });
+      const nextAttempts = (Number(record.failed_attempts) || 0) + 1;
+      const exhausted = nextAttempts >= OTP_MAX_ATTEMPTS;
+      await record.update(
+        {
+          failed_attempts: nextAttempts,
+          ...(exhausted && { is_used: true }),
+        },
+        { transaction }
+      );
+      await transaction.commit();
+      if (exhausted) {
         return res.status(429).json({
           success: false,
           message: 'Bạn đã nhập sai OTP quá 5 lần. Vui lòng yêu cầu mã OTP mới.',
@@ -471,8 +484,9 @@ const verifyOtp = async (req, res, next) => {
       });
     }
     // Tách luồng Đăng ký (user INACTIVE) vs Quên mật khẩu (user ACTIVE)
-    const user = await User.findOne({ where: { email } });
+    const user = await User.findOne({ where: { email }, transaction });
     if (user && (user.status === 'SUSPENDED' || user.status === 'DELETED')) {
+      await transaction.rollback();
       return res.status(403).json({
         success: false,
         message: 'Tài khoản của bạn hiện đang bị khóa hoặc ngưng hoạt động',
@@ -486,15 +500,17 @@ const verifyOtp = async (req, res, next) => {
       // Luồng kích hoạt sau đăng ký: không sinh reset_token, đánh dấu OTP đã dùng
       if (user.role === 'STUDENT') {
         user.status = 'ACTIVE';
-        await user.save();
+        await user.save({ transaction });
       }
-      await record.update({ is_used: true });
-      tokens = await issueTokens(user, req.headers['user-agent'] || 'Mobile App');
+      await record.update({ is_used: true }, { transaction });
+      tokens = await issueTokens(user, req.headers['user-agent'] || 'Mobile App', transaction);
     } else {
       // Luồng Quên mật khẩu: chỉ cấp reset_token, không cấp access/refresh token trước khi đặt lại mật khẩu
       resetToken = crypto.randomBytes(32).toString('hex');
-      await record.update({ reset_token: resetToken });
+      await record.update({ reset_token: resetToken }, { transaction });
     }
+
+    await transaction.commit();
 
     res.json({
       success: true,
@@ -511,6 +527,7 @@ const verifyOtp = async (req, res, next) => {
       },
     });
   } catch (error) {
+    await transaction.rollback();
     next(error);
   }
 };

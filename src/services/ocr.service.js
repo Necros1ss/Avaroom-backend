@@ -8,8 +8,11 @@ const env = require('../config/env');
 async function extractTextFromBuffer(imageBuffer) {
   if (!imageBuffer || imageBuffer.length === 0) return '';
 
-  const API_KEYS = [env.OCR_SPACE_API_KEYS, 'helloworld'];
-  for (const apiKey of API_KEYS) {
+  const apiKeys = [
+    env.OCR_SPACE_API_KEY,
+    ...(env.NODE_ENV !== 'production' ? ['helloworld'] : []),
+  ].filter(Boolean);
+  for (const apiKey of apiKeys) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
     try {

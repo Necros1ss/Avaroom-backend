@@ -221,8 +221,8 @@ const formatRoomForApp = (room) => {
     latitude: Number(plain.latitude) || 0,
     longitude: Number(plain.longitude) || 0,
     status: plain.room_status,
-    average_rating: 4.8,
-    review_count: plain.view_count || 1,
+    average_rating: plain.average_rating != null ? Number(plain.average_rating) : null,
+    review_count: Number(plain.review_count) || 0,
     landlord: plain.landlord ? {
       id: plain.landlord.id,
       full_name: plain.landlord.full_name,
@@ -500,39 +500,46 @@ const createRoom = async (req, res, next) => {
       });
     }
 
-    const newRoom = await Room.create({
-      landlord_id: req.user.id,
-      title,
-      description: description || '',
-      price: Number(price),
-      deposit: Number(deposit) || 0,
-      area_sqm: Number(area_sqm) || 20,
-      max_occupants: Number(max_occupants) || 2,
-      province: province || 'TP. Hồ Chí Minh',
-      district,
-      ward: ward || '',
-      street_address,
-      latitude: Number(latitude) || 10.7769,
-      longitude: Number(longitude) || 106.7009,
-      room_type: room_type || 'PRIVATE_ROOM',
-      room_status: 'AVAILABLE',
-      approval_status: 'PENDING',
-    });
+    const transaction = await sequelize.transaction();
+    let newRoom;
+    try {
+      newRoom = await Room.create({
+        landlord_id: req.user.id,
+        title,
+        description: description || '',
+        price: Number(price),
+        deposit: Number(deposit) || 0,
+        area_sqm: Number(area_sqm) || 20,
+        max_occupants: Number(max_occupants) || 2,
+        province: province || 'TP. Hồ Chí Minh',
+        district,
+        ward: ward || '',
+        street_address,
+        latitude: Number(latitude) || 10.7769,
+        longitude: Number(longitude) || 106.7009,
+        room_type: room_type || 'PRIVATE_ROOM',
+        room_status: 'AVAILABLE',
+        approval_status: 'PENDING',
+      }, { transaction });
 
-    // Thêm ảnh nếu có
-    if (Array.isArray(images) && images.length > 0) {
-      const imgRecords = images.map((url, idx) => ({
-        room_id: newRoom.id,
-        image_url: url,
-        is_cover: idx === 0,
-        display_order: idx,
-      }));
-      await RoomImage.bulkCreate(imgRecords);
-    }
+      if (Array.isArray(images) && images.length > 0) {
+        const imgRecords = images.map((url, idx) => ({
+          room_id: newRoom.id,
+          image_url: url,
+          is_cover: idx === 0,
+          display_order: idx,
+        }));
+        await RoomImage.bulkCreate(imgRecords, { transaction });
+      }
 
-    // Gán tiện nghi nếu có
-    if (Array.isArray(amenity_ids) && amenity_ids.length > 0) {
-      await newRoom.setAmenities(amenity_ids);
+      if (Array.isArray(amenity_ids) && amenity_ids.length > 0) {
+        await newRoom.setAmenities(amenity_ids, { transaction });
+      }
+
+      await transaction.commit();
+    } catch (txError) {
+      await transaction.rollback();
+      throw txError;
     }
 
     return res.status(201).json({

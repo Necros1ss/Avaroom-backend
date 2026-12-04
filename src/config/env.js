@@ -31,7 +31,7 @@ module.exports = {
   EMAIL_PASS: process.env.EMAIL_PASS || '',
   EMAIL_FROM: process.env.EMAIL_FROM || 'Avaroom Support <no-reply@avaroom.vn>',
 
-  GOOGLE_VISION_API_KEY: process.env.GOOGLE_VISION_API_KEY || '',
+  OCR_SPACE_API_KEY: process.env.OCR_SPACE_API_KEY || '',
 
   // AI Recommendation (Gemini API)
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
