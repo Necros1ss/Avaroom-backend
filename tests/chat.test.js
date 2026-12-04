@@ -1,0 +1,182 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const jwt = require('jsonwebtoken');
+const { io: Client } = require('socket.io-client');
+
+const env = require('../src/config/env');
+const { sequelize } = require('../src/config/database');
+const { User, Conversation, Message } = require('../src/models');
+const initSocket = require('../src/socket');
+const { isChatRateLimited, clearChatRateLimit } = require('../src/services/chat.service');
+const { createOrGetConversation } = require('../src/controllers/chat.controller');
+
+const signToken = (user) =>
+  jwt.sign({ id: user.id, email: user.email, role: user.role }, env.JWT_SECRET, { expiresIn: '1h' });
+
+const connectClient = (port, token) =>
+  new Promise((resolve, reject) => {
+    const client = Client(`http://127.0.0.1:${port}`, {
+      auth: token ? { token } : {},
+      transports: ['websocket'],
+      reconnection: false,
+    });
+    client.once('connect', () => resolve(client));
+    client.once('connect_error', (err) => {
+      client.close();
+      reject(err);
+    });
+  });
+
+const emitWithAck = (socket, event, payload) =>
+  new Promise((resolve) => socket.emit(event, payload, resolve));
+
+const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('Realtime Chat: auth, IDOR, deduplicated delivery/read receipts, and mark_delivered', async () => {
+  const users = {
+    1: { id: '1', email: 'student@test.vn', full_name: 'SV', role: 'STUDENT', status: 'ACTIVE' },
+    2: { id: '2', email: 'landlord@test.vn', full_name: 'CT', role: 'LANDLORD', status: 'ACTIVE' },
+    3: { id: '3', email: 'admin@test.vn', full_name: 'AD', role: 'ADMIN', status: 'ACTIVE' },
+    4: { id: '4', email: 'other@test.vn', full_name: 'SV2', role: 'STUDENT', status: 'ACTIVE' },
+  };
+  const conv = {
+    id: '10',
+    student_id: '1',
+    landlord_id: '2',
+    update: async () => {},
+  };
+
+  const orig = {
+    userFindByPk: User.findByPk,
+    convFindByPk: Conversation.findByPk,
+    convFindAll: Conversation.findAll,
+    msgCreate: Message.create,
+    msgUpdate: Message.update,
+    tx: sequelize.transaction,
+  };
+
+  const server = http.createServer();
+  const io = initSocket(server);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  const clients = [];
+  try {
+    clearChatRateLimit();
+    User.findByPk = async (id) => users[Number(id)] || null;
+    Conversation.findByPk = async (id) => (Number(id) === 10 ? conv : null);
+    Conversation.findAll = async () => [];
+    Message.create = async (data) => ({
+      id: '99',
+      ...data,
+      created_at: new Date('2026-01-01T00:00:00.000Z'),
+    });
+    Message.update = async () => [1];
+    sequelize.transaction = async () => ({
+      commit: async () => {},
+      rollback: async () => {},
+    });
+
+    // 1. Reject missing token & ADMIN role
+    await assert.rejects(() => connectClient(port, null), /Missing token/);
+    await assert.rejects(() => connectClient(port, signToken(users[3])), /Access denied/);
+
+    // 2. Connect student (1), landlord (2), outsider (4)
+    const studentSocket = await connectClient(port, signToken(users[1]));
+    const landlordSocket = await connectClient(port, signToken(users[2]));
+    const outsiderSocket = await connectClient(port, signToken(users[4]));
+    clients.push(studentSocket, landlordSocket, outsiderSocket);
+
+    // 3. Anti-IDOR & strict positive int validation on join_conversation
+    const badJoin = await emitWithAck(studentSocket, 'join_conversation', { conversation_id: '10abc' });
+    assert.equal(badJoin.success, false);
+    assert.equal(badJoin.error, 'BAD_REQUEST');
+
+    const idorJoin = await emitWithAck(outsiderSocket, 'join_conversation', { conversation_id: 10 });
+    assert.equal(idorJoin.success, false);
+    assert.equal(idorJoin.error, 'FORBIDDEN');
+
+    const okJoin1 = await emitWithAck(studentSocket, 'join_conversation', { conversation_id: 10 });
+    const okJoin2 = await emitWithAck(landlordSocket, 'join_conversation', { conversation_id: 10 });
+    assert.equal(okJoin1.success, true);
+    assert.equal(okJoin2.success, true);
+
+    // 4. send_message: both in conversation_10 & personal rooms -> messages_delivered received ONCE
+    let deliveredEvents = 0;
+    let senderConvUpdated = 0;
+    let recipientConvUpdated = 0;
+    studentSocket.on('messages_delivered', () => { deliveredEvents += 1; });
+    studentSocket.on('conversation_updated', () => { senderConvUpdated += 1; });
+    landlordSocket.on('conversation_updated', () => { recipientConvUpdated += 1; });
+
+    const sendAck = await emitWithAck(studentSocket, 'send_message', {
+      conversation_id: 10,
+      content: 'Chào anh, phòng còn không ạ?',
+    });
+    assert.equal(sendAck.success, true);
+    assert.equal(sendAck.data.is_delivered, true);
+
+    await waitMs(80);
+    assert.equal(deliveredEvents, 1, 'sender must receive messages_delivered exactly once');
+    assert.equal(senderConvUpdated, 1, 'sender devices should receive conversation_updated');
+    assert.equal(recipientConvUpdated, 1, 'recipient should receive conversation_updated');
+
+    // 5. mark_read: student is in both conversation_10 & user_1 -> messages_read received ONCE
+    let readEvents = 0;
+    studentSocket.on('messages_read', () => { readEvents += 1; });
+
+    const readAck = await emitWithAck(landlordSocket, 'mark_read', { conversation_id: 10 });
+    assert.equal(readAck.success, true);
+    assert.equal(readAck.data.updated_count, 1);
+
+    await waitMs(80);
+    assert.equal(readEvents, 1, 'sender must receive messages_read exactly once');
+
+    // 6. mark_delivered returns structured error message on invalid id
+    const badDelivered = await emitWithAck(landlordSocket, 'mark_delivered', { conversation_id: 'abc' });
+    assert.equal(badDelivered.success, false);
+    assert.equal(badDelivered.error, 'BAD_REQUEST');
+    assert.ok(badDelivered.message);
+  } finally {
+    clients.forEach((c) => c.close());
+    io.close();
+    server.close();
+    User.findByPk = orig.userFindByPk;
+    Conversation.findByPk = orig.convFindByPk;
+    Conversation.findAll = orig.convFindAll;
+    Message.create = orig.msgCreate;
+    Message.update = orig.msgUpdate;
+    sequelize.transaction = orig.tx;
+  }
+});
+
+test('Shared chat rate limiter blocks 6th message within 2s across REST & Socket', () => {
+  clearChatRateLimit();
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(isChatRateLimited('42'), false);
+  }
+  assert.equal(isChatRateLimited(42), true);
+  clearChatRateLimit();
+});
+
+test('createOrGetConversation: rejects self-chat across BIGINT string/number and negative IDs', async () => {
+  const run = async (body, userId = '5') => {
+    let statusCode = 200;
+    let jsonBody = null;
+    const req = { userId, user: { role: 'STUDENT' }, body };
+    const res = {
+      status(code) { statusCode = code; return this; },
+      json(payload) { jsonBody = payload; return this; },
+    };
+    await createOrGetConversation(req, res, (err) => { throw err; });
+    return { statusCode, jsonBody };
+  };
+
+  const negRes = await run({ landlord_id: -1 });
+  assert.equal(negRes.statusCode, 400);
+
+  const selfRes = await run({ landlord_id: 5 }, '5');
+  assert.equal(selfRes.statusCode, 400);
+  assert.match(selfRes.jsonBody.message, /chính tài khoản/);
+});
