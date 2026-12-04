@@ -7,6 +7,11 @@ const {
   Room,
   RoomImage
 } = require('../models');
+const {
+  isUserOnline,
+  emitDeliveredReceipt,
+  markUserPendingDelivered,
+} = require('../socket/deliveryHelper');
 
 const isPositiveInt = (val) => /^\d+$/.test(String(val)) && Number(val) > 0;
 
@@ -22,7 +27,7 @@ const getConversationMeta = async (conversationId, currentUserId) => {
     Message.findOne({
       where: { conversation_id: conversationId },
       order: [['created_at', 'DESC'], ['id', 'DESC']],
-      attributes: ['id', 'conversation_id', 'sender_id', 'content', 'is_read', 'created_at'],
+      attributes: ['id', 'conversation_id', 'sender_id', 'content', 'is_delivered', 'is_read', 'created_at'],
     }),
   ]);
   return { unreadCount, latestMessage };
@@ -75,7 +80,8 @@ const formatConversationForUser = (conversation, currentUserId, unreadCount = 0,
       conversation_id: latestMessage.conversation_id,
       sender_id: latestMessage.sender_id,
       content: latestMessage.content,
-      is_read: latestMessage.is_read,
+      is_delivered: Boolean(latestMessage.is_delivered || latestMessage.is_read),
+      is_read: Boolean(latestMessage.is_read),
       created_at: latestMessage.created_at,
     } : null,
     unread_count: unreadCount,
@@ -368,7 +374,7 @@ const getConversations = async (req, res, next) => {
     // Lấy tin nhắn mới nhất cho từng cuộc hội thoại (1 query duy nhất, tránh N+1)
     const latestMessageRows = await sequelize.query(
       `SELECT DISTINCT ON (conversation_id)
-         id, conversation_id, sender_id, content, is_read, created_at
+         id, conversation_id, sender_id, content, is_delivered, is_read, created_at
        FROM messages
        WHERE conversation_id IN (:conversationIds)
        ORDER BY conversation_id, created_at DESC, id DESC`,
@@ -377,6 +383,9 @@ const getConversations = async (req, res, next) => {
         type: sequelize.QueryTypes.SELECT,
       }
     );
+
+    // Đánh dấu đã nhận cho các tin nhắn đối phương gửi khi người dùng tải danh sách hội thoại
+    await markUserPendingDelivered(req.app.get('io'), currentUserId);
 
     const latestMessageMap = new Map();
     latestMessageRows.forEach(msg => {
@@ -478,7 +487,7 @@ const getConversationDetail = async (req, res, next) => {
     const latestMessage = await Message.findOne({
       where: { conversation_id: conversation.id },
       order: [['created_at', 'DESC'], ['id', 'DESC']],
-      attributes: ['id', 'conversation_id', 'sender_id', 'content', 'is_read', 'created_at'],
+      attributes: ['id', 'conversation_id', 'sender_id', 'content', 'is_delivered', 'is_read', 'created_at'],
     });
 
     return res.json({
@@ -545,7 +554,13 @@ const sendMessage = async (req, res, next) => {
       });
     }
 
-    // 4. Thực thi transaction lưu tin nhắn và cập nhật last_message_at
+    // 4. Kiểm tra người nhận online hay không để set trạng thái Đã nhận, rồi lưu DB
+    const io = req.app.get('io');
+    const recipientId = (Number(conversation.student_id) === Number(currentUserId))
+      ? Number(conversation.landlord_id)
+      : Number(conversation.student_id);
+    const delivered = await isUserOnline(io, recipientId);
+
     const transaction = await sequelize.transaction();
     try {
       const message = await Message.create(
@@ -553,6 +568,7 @@ const sendMessage = async (req, res, next) => {
           conversation_id: conversation.id,
           sender_id: currentUserId, // TUYỆT ĐỐI lấy từ JWT
           content: trimmedContent,
+          is_delivered: delivered,
           is_read: false,
         },
         { transaction }
@@ -571,24 +587,21 @@ const sendMessage = async (req, res, next) => {
         conversation_id: message.conversation_id,
         sender_id: message.sender_id,
         content: message.content,
-        is_read: message.is_read,
+        is_delivered: Boolean(message.is_delivered),
+        is_read: Boolean(message.is_read),
         created_at: message.created_at,
         is_mine: true,
       };
 
       // Realtime Synchronization với Socket.IO (Chỉ phát tán sau khi transaction commit thành công)
-      const io = req.app.get('io');
       if (io) {
-        const recipientId = (Number(conversation.student_id) === Number(currentUserId))
-          ? Number(conversation.landlord_id)
-          : Number(conversation.student_id);
-
         const realtimePayload = {
           id: message.id,
           conversation_id: message.conversation_id,
           sender_id: message.sender_id,
           content: message.content,
-          is_read: message.is_read,
+          is_delivered: Boolean(message.is_delivered),
+          is_read: Boolean(message.is_read),
           created_at: message.created_at,
         };
 
@@ -600,9 +613,15 @@ const sendMessage = async (req, res, next) => {
             id: message.id,
             content: message.content,
             sender_id: message.sender_id,
+            is_delivered: Boolean(message.is_delivered),
+            is_read: Boolean(message.is_read),
             created_at: message.created_at,
           },
         });
+
+        if (delivered) {
+          emitDeliveredReceipt(io, conversation.id, recipientId, currentUserId);
+        }
       }
 
       return res.status(201).json({
@@ -677,9 +696,10 @@ const getMessages = async (req, res, next) => {
       conversation_id: msg.conversation_id,
       sender_id: msg.sender_id,
       content: msg.content,
-      is_read: msg.is_read,
+      is_delivered: Boolean(msg.is_delivered || msg.is_read),
+      is_read: Boolean(msg.is_read),
       created_at: msg.created_at,
-      is_mine: (msg.sender_id === currentUserId),
+      is_mine: (Number(msg.sender_id) === Number(currentUserId)),
     }));
 
     return res.json({
@@ -736,14 +756,17 @@ const markMessagesAsRead = async (req, res, next) => {
       });
     }
 
-    // 2. Cập nhật các tin nhắn do đối phương gửi mà chưa đọc
+    // 2. Cập nhật các tin nhắn do đối phương gửi mà chưa đọc/chưa nhận
     const [updatedCount] = await Message.update(
-      { is_read: true },
+      { is_delivered: true, is_read: true },
       {
         where: {
           conversation_id: conversation.id,
           sender_id: { [Op.ne]: currentUserId },
-          is_read: false,
+          [Op.or]: [
+            { is_read: false },
+            { is_delivered: false },
+          ],
         },
       }
     );
@@ -757,7 +780,12 @@ const markMessagesAsRead = async (req, res, next) => {
         read_at: new Date().toISOString(),
       };
 
+      const otherUserId = (Number(conversation.student_id) === Number(currentUserId))
+        ? Number(conversation.landlord_id)
+        : Number(conversation.student_id);
+
       io.to(`conversation_${conversation.id}`).emit('messages_read', readPayload);
+      io.to(`user_${otherUserId}`).emit('messages_read', readPayload);
 
       if (updatedCount > 0) {
         io.to(`user_${currentUserId}`).emit('unread_count_updated', {

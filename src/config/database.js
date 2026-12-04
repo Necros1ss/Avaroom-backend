@@ -34,6 +34,9 @@ const connectDB = async () => {
 
     // Tự động đồng bộ / tạo bảng nếu chưa có trên cả môi trường Dev lẫn Production
     await sequelize.sync({ alter: env.NODE_ENV === 'development' });
+    await sequelize.query(
+      'ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_delivered BOOLEAN NOT NULL DEFAULT false'
+    );
     console.log('✅ Đã đồng bộ cấu trúc bảng PostgreSQL (Sequelize sync)');
   } catch (error) {
     console.error('❌ Không thể kết nối cơ sở dữ liệu PostgreSQL:', error.message);
