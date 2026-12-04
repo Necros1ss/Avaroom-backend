@@ -4,10 +4,15 @@ const User = require('../models/User');
 
 const verifyLandlordEkyc = async (req, res, next) => {
     try {
-        // Khi dùng upload.any(), req.files là một Array chứa tất cả các file tải lên
-        const files = Array.isArray(req.files) ? req.files : [];
-        const frontFile = files.find(f => f.fieldname === 'front' || f.fieldname === 'frontImage') || files[0];
-        const backFile = files.find(f => f.fieldname === 'back' || f.fieldname === 'backImage') || files[1];
+        // upload.fields trả về object { fieldname: [file] } (giữ fallback array nếu test truyền mảng)
+        const filesObj = req.files && !Array.isArray(req.files) ? req.files : null;
+        const filesArr = Array.isArray(req.files) ? req.files : [];
+        const frontFile = filesObj
+            ? (filesObj.front?.[0] || filesObj.frontImage?.[0])
+            : (filesArr.find(f => f.fieldname === 'front' || f.fieldname === 'frontImage') || filesArr[0]);
+        const backFile = filesObj
+            ? (filesObj.back?.[0] || filesObj.backImage?.[0])
+            : (filesArr.find(f => f.fieldname === 'back' || f.fieldname === 'backImage') || filesArr[1]);
 
         if (!frontFile || !backFile) {
             return res.status(400).json({

@@ -3,12 +3,12 @@
  * Sử dụng OCR.space Cloud API với cả phương thức Multipart FormData lẫn Base64
  * Hỗ trợ nhận diện tiếng Việt (language: 'vnm', OCREngine: '2' và '1')
  */
+const env = require('../config/env');
 
 async function extractTextFromBuffer(imageBuffer) {
   if (!imageBuffer || imageBuffer.length === 0) return '';
 
-  const API_KEYS = ['K88796888888957', 'helloworld'];
-
+  const API_KEYS = [env.OCR_SPACE_API_KEYS, 'helloworld'];
   for (const apiKey of API_KEYS) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);

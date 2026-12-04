@@ -100,7 +100,12 @@ const getLandlordAppointments = async (req, res, next) => {
               thumbnail_url: coverImg ? coverImg.image_url : null,
             }
           : null,
-        student: plain.student,
+        student: plain.student
+          ? {
+              ...plain.student,
+              phone_number: plain.status === 'CONFIRMED' ? plain.student.phone_number : null,
+            }
+          : null,
       };
     });
 
@@ -150,7 +155,7 @@ const getLandlordAppointmentDetail = async (req, res, next) => {
         {
           model: User,
           as: 'student',
-          attributes: ['id', 'full_name', 'phone_number', 'avatar_url', 'email'],
+          attributes: ['id', 'full_name', 'phone_number', 'avatar_url'],
         },
       ],
     });
@@ -187,7 +192,12 @@ const getLandlordAppointmentDetail = async (req, res, next) => {
               thumbnail_url: coverImg ? coverImg.image_url : null,
             }
           : null,
-        student: plain.student,
+        student: plain.student
+          ? {
+              ...plain.student,
+              phone_number: plain.status === 'CONFIRMED' ? plain.student.phone_number : null,
+            }
+          : null,
       },
     });
   } catch (error) {

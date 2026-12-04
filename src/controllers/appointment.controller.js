@@ -1,5 +1,6 @@
 const { Appointment, Room, RoomImage, User } = require('../models');
 const { Op } = require('sequelize');
+const { sequelize } = require('../config/database');
 
 /**
  * Chuẩn hóa chuỗi thời gian HH:mm sang dạng chuẩn HH:mm:ss
@@ -88,22 +89,84 @@ const getOccupiedSlots = async (req, res, next) => {
  * Body: { room_id, appointment_date, start_time, end_time, student_note }
  */
 const createAppointment = async (req, res, next) => {
+  const transaction = await sequelize.transaction();
   try {
     const studentId = req.user.id;
     const { room_id, appointment_date, start_time, end_time, student_note } = req.body;
 
-    // 1. Kiểm tra xem sinh viên này đã có lịch hẹn PENDING hoặc CONFIRMED cho phòng này chưa
+    // 1. Validate đầu vào trước khi truy vấn DB
+    if (!room_id || !appointment_date || !start_time) {
+      await transaction.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng cung cấp đầy đủ: room_id, appointment_date (YYYY-MM-DD), start_time (HH:mm)',
+      });
+    }
+
+    const reqDate = new Date(`${appointment_date}T00:00:00`);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    if (isNaN(reqDate.getTime())) {
+      await transaction.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Định dạng ngày hẹn không hợp lệ (YYYY-MM-DD)',
+      });
+    }
+
+    if (reqDate < today) {
+      await transaction.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Không thể đặt lịch xem phòng vào ngày trong quá khứ',
+      });
+    }
+
+    const reqStartTime = normalizeTime(start_time);
+    const reqEndTime = end_time ? normalizeTime(end_time) : calculateEndTime(start_time, 60);
+
+    if (reqEndTime <= reqStartTime) {
+      await transaction.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Thời gian kết thúc phải sau thời gian bắt đầu',
+      });
+    }
+
+    // 2. Khóa dòng Room trong transaction để chống double booking (TOCTOU)
+    const room = await Room.findByPk(room_id, {
+      lock: transaction.LOCK.UPDATE,
+      transaction,
+    });
+    if (!room) {
+      await transaction.rollback();
+      return res.status(404).json({
+        success: false,
+        message: 'Phòng trọ không tồn tại',
+      });
+    }
+
+    if (room.room_status !== 'AVAILABLE') {
+      await transaction.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Phòng trọ hiện không khả dụng để đặt lịch xem',
+      });
+    }
+
+    // 3. Kiểm tra sinh viên đã có lịch hẹn PENDING hoặc CONFIRMED cho phòng này chưa
     const existingStudentAppointment = await Appointment.findOne({
       where: {
-        room_id,
+        room_id: room.id,
         student_id: studentId,
-        status: {
-          [Op.in]: ['PENDING', 'CONFIRMED'],
-        },
+        status: { [Op.in]: ['PENDING', 'CONFIRMED'] },
       },
+      transaction,
     });
 
     if (existingStudentAppointment) {
+      await transaction.rollback();
       return res.status(400).json({
         success: false,
         message: 'Bạn đã gửi yêu cầu xem phòng rồi',
@@ -112,96 +175,27 @@ const createAppointment = async (req, res, next) => {
       });
     }
 
-    // Validate đầu vào
-    if (!room_id || !appointment_date || !start_time) {
-      return res.status(400).json({
-        success: false,
-        message: 'Vui lòng cung cấp đầy đủ: room_id, appointment_date (YYYY-MM-DD), start_time (HH:mm)',
-      });
-    }
-
-    // Kiểm tra định dạng ngày và không cho phép đặt ngày trong quá khứ
-    const reqDate = new Date(`${appointment_date}T00:00:00`);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    if (isNaN(reqDate.getTime())) {
-      return res.status(400).json({
-        success: false,
-        message: 'Định dạng ngày hẹn không hợp lệ (YYYY-MM-DD)',
-      });
-    }
-
-    if (reqDate < today) {
-      return res.status(400).json({
-        success: false,
-        message: 'Không thể đặt lịch xem phòng vào ngày trong quá khứ',
-      });
-    }
-
-    // Kiểm tra phòng có tồn tại không
-    const room = await Room.findByPk(room_id);
-    if (!room) {
-      return res.status(404).json({
-        success: false,
-        message: 'Phòng trọ không tồn tại',
-      });
-    }
-
-    // Nếu phòng đã cho thuê hoặc bị ẩn
-    if (room.room_status !== 'AVAILABLE') {
-      return res.status(400).json({
-        success: false,
-        message: 'Phòng trọ hiện không khả dụng để đặt lịch xem',
-      });
-    }
-
-    // Chuẩn hóa thời gian
-    const reqStartTime = normalizeTime(start_time);
-    const reqEndTime = end_time ? normalizeTime(end_time) : calculateEndTime(start_time, 60);
-
-    if (reqEndTime <= reqStartTime) {
-      return res.status(400).json({
-        success: false,
-        message: 'Thời gian kết thúc phải sau thời gian bắt đầu',
-      });
-    }
-
-    // Kiểm tra xung đột khung giờ (Collision Detection)
-    // Điều kiện trùng giờ:
-    // (ExistingStart < NewEnd) AND (ExistingEnd > NewStart)
+    // 4. Kiểm tra xung đột khung giờ (Collision Detection)
     const conflictingAppointment = await Appointment.findOne({
       where: {
         room_id: room.id,
         appointment_date,
-        status: {
-          [Op.in]: ['PENDING', 'CONFIRMED'],
-        },
+        status: { [Op.in]: ['PENDING', 'CONFIRMED'] },
         [Op.and]: [
-          {
-            start_time: {
-              [Op.lt]: reqEndTime,
-            },
-          },
+          { start_time: { [Op.lt]: reqEndTime } },
           {
             [Op.or]: [
-              {
-                end_time: {
-                  [Op.gt]: reqStartTime,
-                },
-              },
-              // Trường hợp end_time null thì mặc định start_time bằng nhau là trùng
-              {
-                end_time: null,
-                start_time: reqStartTime,
-              },
+              { end_time: { [Op.gt]: reqStartTime } },
+              { end_time: null, start_time: reqStartTime },
             ],
           },
         ],
       },
+      transaction,
     });
 
     if (conflictingAppointment) {
+      await transaction.rollback();
       const conflictStart = conflictingAppointment.start_time ? conflictingAppointment.start_time.slice(0, 5) : '';
       const conflictEnd = conflictingAppointment.end_time ? conflictingAppointment.end_time.slice(0, 5) : '';
       return res.status(409).json({
@@ -210,17 +204,22 @@ const createAppointment = async (req, res, next) => {
       });
     }
 
-    // Tạo cuộc hẹn
-    const appointment = await Appointment.create({
-      student_id: studentId,
-      landlord_id: room.landlord_id,
-      room_id: room.id,
-      appointment_date,
-      start_time: reqStartTime,
-      end_time: reqEndTime,
-      student_note: student_note || null,
-      status: 'PENDING',
-    });
+    // 5. Tạo cuộc hẹn
+    const appointment = await Appointment.create(
+      {
+        student_id: studentId,
+        landlord_id: room.landlord_id,
+        room_id: room.id,
+        appointment_date,
+        start_time: reqStartTime,
+        end_time: reqEndTime,
+        student_note: student_note || null,
+        status: 'PENDING',
+      },
+      { transaction }
+    );
+
+    await transaction.commit();
 
     return res.status(201).json({
       success: true,
@@ -228,6 +227,7 @@ const createAppointment = async (req, res, next) => {
       data: appointment,
     });
   } catch (error) {
+    await transaction.rollback();
     console.error('❌ [createAppointment Error]:', error);
     next(error);
   }
@@ -243,8 +243,8 @@ const getMyAppointments = async (req, res, next) => {
     const studentId = req.user.id;
     const { status, page = 1, limit = 10 } = req.query;
 
-    const limitNum = Math.max(1, parseInt(limit) || 10);
-    const pageNum = Math.max(1, parseInt(page) || 1);
+    const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || 10));
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const offset = (pageNum - 1) * limitNum;
 
     const where = { student_id: studentId };

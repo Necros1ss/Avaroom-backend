@@ -9,7 +9,7 @@ const LandlordUser = require('../models/LandlordUser');
 const PasswordResetOtp = require('../models/PasswordResetOTP');
 const { sendOtpMail } = require('../services/mail.service');
 
-// Giới hạn tối đa 5 lần nhập sai OTP cho mỗi lần phát hành
+// Giới hạn tối đa 5 lần nhập sai OTP 
 const OTP_MAX_ATTEMPTS = 5;
 
 const issueAndSendOtp = async (email, transaction = null) => {
@@ -27,18 +27,21 @@ const issueAndSendOtp = async (email, transaction = null) => {
   await sendOtpMail(email, otpCode);
 };
 
-const issueTokens = async (user, deviceInfo) => {
+const issueTokens = async (user, deviceInfo, transaction = null) => {
   const accessToken = user.generateAccessToken();
   const refreshTokenString = crypto.randomBytes(40).toString('hex');
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + 7);
 
-  await RefreshToken.create({
-    user_id: user.id,
-    token: refreshTokenString,
-    device_info: deviceInfo || 'Unknown Device',
-    expires_at: expiresAt,
-  });
+  await RefreshToken.create(
+    {
+      user_id: user.id,
+      token: refreshTokenString,
+      device_info: deviceInfo || 'Unknown Device',
+      expires_at: expiresAt,
+    },
+    { transaction }
+  );
 
   return {
     access_token: accessToken,
@@ -72,13 +75,18 @@ const register = async (req, res, next) => {
     });
 
     if (user) {
-      // Tiêu chí hoàn thành đăng ký theo từng Role:
-      // - Sinh viên: status === 'ACTIVE'
-      // - Chủ trọ: status === 'ACTIVE' VÀ đã có số CCCD (eKYC thành công)
+      if (user.status === 'SUSPENDED' || user.status === 'DELETED') {
+        await transaction.rollback();
+        return res.status(403).json({
+          success: false,
+          message: 'Tài khoản của bạn hiện đang bị khóa hoặc ngưng hoạt động',
+        });
+      }
+
       const isStudentComplete = user.role === 'STUDENT' && user.status === 'ACTIVE';
       const isLandlordComplete = user.role === 'LANDLORD' && user.status === 'ACTIVE' && user.landlordProfile?.identity_card_number;
 
-      if (isStudentComplete || isLandlordComplete) {
+      if (isStudentComplete || isLandlordComplete || user.role === 'ADMIN') {
         await transaction.rollback();
         return res.status(409).json({
           success: false,
@@ -86,32 +94,26 @@ const register = async (req, res, next) => {
         });
       }
 
-      // Nếu chưa hoàn tất đăng ký (dở dang ở bước OTP hoặc bước chụp CCCD):
-      // Cho phép cập nhật lại thông tin đăng ký mới
-      user.password_hash = password;
-      user.full_name = full_name;
-      user.phone_number = phone_number || null;
-      user.role = userRole;
-      user.status = 'INACTIVE'; // Đặt về INACTIVE chờ xác thực
-      await user.save({ transaction });
-
-      if (userRole === 'STUDENT') {
-        await StudentUser.findOrCreate({
-          where: { user_id: user.id },
-          defaults: { user_id: user.id },
-          transaction,
+      if (user.role !== userRole) {
+        await transaction.rollback();
+        return res.status(409).json({
+          success: false,
+          message: 'Email này đã được đăng ký với vai trò khác',
         });
-      } else if (userRole === 'LANDLORD') {
-        const [landlordProfile] = await LandlordUser.findOrCreate({
-          where: { user_id: user.id },
-          defaults: { user_id: user.id, phone_number: phone_number || null, contact_address: address || null },
-          transaction,
-        });
-        await landlordProfile.update({
-          phone_number: phone_number || null,
-          contact_address: address || null,
-        }, { transaction });
       }
+
+      // Chưa hoàn tất đăng ký: chỉ gửi lại OTP, không ghi đè mật khẩu hay vai trò khi chưa xác thực
+      await issueAndSendOtp(email, transaction);
+      await transaction.commit();
+
+      return res.status(200).json({
+        success: true,
+        message: 'Mã xác thực OTP đã được gửi lại đến email của bạn',
+        data: {
+          email: user.email,
+          role: user.role,
+        },
+      });
     } else {
       // Kiểm tra số điện thoại nếu user mới
       if (phone_number) {
@@ -238,9 +240,11 @@ const login = async (req, res, next) => {
  * POST /api/auth/refresh-token
  */
 const refreshToken = async (req, res, next) => {
+  const transaction = await sequelize.transaction();
   try {
-    const { refresh_token } = req.body;
+    const { refresh_token } = req.body || {};
     if (!refresh_token) {
+      await transaction.rollback();
       return res.status(400).json({
         success: false,
         message: 'Vui lòng cung cấp refresh_token',
@@ -253,9 +257,12 @@ const refreshToken = async (req, res, next) => {
         is_revoked: false,
       },
       include: [{ model: User, as: 'user' }],
+      lock: transaction.LOCK.UPDATE,
+      transaction,
     });
 
     if (!storedToken || new Date() > new Date(storedToken.expires_at)) {
+      await transaction.rollback();
       return res.status(401).json({
         success: false,
         message: 'Refresh token không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.',
@@ -264,25 +271,25 @@ const refreshToken = async (req, res, next) => {
 
     const user = storedToken.user;
     if (!user || user.status !== 'ACTIVE') {
+      await transaction.rollback();
       return res.status(403).json({
         success: false,
         message: 'Tài khoản không hợp lệ hoặc đã bị khóa.',
       });
     }
 
-    // Cấp access token mới
-    const newAccessToken = user.generateAccessToken();
+    // Refresh Token Rotation: thu hồi token cũ và cấp cặp token mới
+    await storedToken.update({ is_revoked: true }, { transaction });
+    const tokens = await issueTokens(user, req.headers['user-agent'], transaction);
+    await transaction.commit();
 
     res.json({
       success: true,
       message: 'Làm mới token thành công',
-      data: {
-        access_token: newAccessToken,
-        token_type: 'Bearer',
-        expires_in: env.JWT_EXPIRES_IN,
-      },
+      data: tokens,
     });
   } catch (error) {
+    await transaction.rollback();
     next(error);
   }
 };
@@ -293,14 +300,12 @@ const refreshToken = async (req, res, next) => {
  */
 const logout = async (req, res, next) => {
   try {
-    const { refresh_token } = req.body;
+    const { refresh_token } = req.body || {};
+    const where = refresh_token
+      ? { token: refresh_token, user_id: req.userId }
+      : { user_id: req.userId, is_revoked: false };
 
-    if (refresh_token) {
-      await RefreshToken.update(
-        { is_revoked: true },
-        { where: { token: refresh_token, user_id: req.userId } }
-      );
-    }
+    await RefreshToken.update({ is_revoked: true }, { where });
 
     res.json({
       success: true,
@@ -319,9 +324,19 @@ const getMe = async (req, res, next) => {
   try {
     const user = await User.findByPk(req.userId, {
       include: [
-        { model: StudentUser, as: 'studentProfile', required: false },
-        { model: LandlordUser, as: 'landlordProfile', required: false }
-      ]
+        {
+          model: StudentUser,
+          as: 'studentProfile',
+          attributes: ['id', 'university_id', 'academic_year', 'is_edu_verified'],
+          required: false,
+        },
+        {
+          model: LandlordUser,
+          as: 'landlordProfile',
+          attributes: ['id', 'phone_number', 'contact_address'],
+          required: false,
+        },
+      ],
     });
 
     if (!user) {
@@ -371,6 +386,21 @@ const registerValidation = [
 const loginValidation = [
   emailRule,
   body('password').notEmpty().withMessage('Vui lòng nhập mật khẩu'),
+];
+
+const verifyOtpValidation = [
+  emailRule,
+  body('otp').trim().isLength({ min: 6, max: 6 }).isNumeric().withMessage('Mã OTP phải gồm 6 chữ số'),
+];
+
+const resetPasswordValidation = [
+  body('reset_token').trim().notEmpty().withMessage('Thiếu reset_token'),
+  body('new_password').isLength({ min: 6 }).withMessage('Mật khẩu mới tối thiểu phải có 6 ký tự'),
+];
+
+const changePasswordValidation = [
+  body('current_password').notEmpty().withMessage('Thiếu mật khẩu hiện tại'),
+  body('new_password').isLength({ min: 6 }).withMessage('Mật khẩu mới tối thiểu phải có 6 ký tự'),
 ];
 
 const forgotPassword = async (req, res, next) => {
@@ -440,27 +470,30 @@ const verifyOtp = async (req, res, next) => {
         message: 'Mã OTP không chính xác hoặc đã hết hạn',
       });
     }
-    // Sinh reset_token ngẫu nhiên an toàn cho luồng Quên mật khẩu
-    const resetToken = crypto.randomBytes(32).toString('hex');
-    await record.update({ reset_token: resetToken });
-
-    // Lấy thông tin user và cấp token nếu là xác thực sau Đăng ký
+    // Tách luồng Đăng ký (user INACTIVE) vs Quên mật khẩu (user ACTIVE)
     const user = await User.findOne({ where: { email } });
+    if (user && (user.status === 'SUSPENDED' || user.status === 'DELETED')) {
+      return res.status(403).json({
+        success: false,
+        message: 'Tài khoản của bạn hiện đang bị khóa hoặc ngưng hoạt động',
+      });
+    }
+
+    let resetToken = null;
     let tokens = null;
-    if (user) {
-      if (user.status === 'SUSPENDED' || user.status === 'DELETED') {
-        return res.status(403).json({
-          success: false,
-          message: 'Tài khoản của bạn hiện đang bị khóa hoặc ngưng hoạt động',
-        });
-      }
-      // Với Sinh viên: qua OTP là kích hoạt tài khoản ACTIVE ngay
-      // Với Chủ trọ: vẫn giữ INACTIVE cho tới khi hoàn tất bước eKYC CCCD
-      if (user.role === 'STUDENT' && user.status !== 'ACTIVE') {
+
+    if (user && user.status === 'INACTIVE') {
+      // Luồng kích hoạt sau đăng ký: không sinh reset_token, đánh dấu OTP đã dùng
+      if (user.role === 'STUDENT') {
         user.status = 'ACTIVE';
         await user.save();
       }
+      await record.update({ is_used: true });
       tokens = await issueTokens(user, req.headers['user-agent'] || 'Mobile App');
+    } else {
+      // Luồng Quên mật khẩu: chỉ cấp reset_token, không cấp access/refresh token trước khi đặt lại mật khẩu
+      resetToken = crypto.randomBytes(32).toString('hex');
+      await record.update({ reset_token: resetToken });
     }
 
     res.json({
@@ -523,6 +556,43 @@ const resetPassword = async (req, res, next) => {
   }
 };
 
+const changePassword = async (req, res, next) => {
+  try {
+    const { current_password, new_password } = req.body;
+    if (!current_password || !new_password) {
+      return res.status(400).json({ success: false, message: 'Thiếu mật khẩu hiện tại hoặc mật khẩu mới' });
+    }
+    if (new_password.length < 6) {
+      return res.status(400).json({ success: false, message: 'Mật khẩu mới tối thiểu phải có 6 ký tự' });
+    }
+    if (current_password === new_password) {
+      return res.status(400).json({ success: false, message: 'Mật khẩu mới không được trùng với mật khẩu hiện tại' });
+    }
+
+    const user = await User.findByPk(req.user.id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy người dùng' });
+    }
+
+    const isMatch = await user.comparePassword(current_password);
+    if (!isMatch) {
+      return res.status(400).json({ success: false, message: 'Mật khẩu hiện tại không chính xác' });
+    }
+
+    user.password_hash = new_password;
+    await user.save();
+
+    await RefreshToken.update({ is_revoked: true }, { where: { user_id: user.id } });
+
+    res.json({
+      success: true,
+      message: 'Đổi mật khẩu thành công',
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   register,
   login,
@@ -532,7 +602,11 @@ module.exports = {
   registerValidation,
   loginValidation,
   emailValidation,
+  verifyOtpValidation,
+  resetPasswordValidation,
+  changePasswordValidation,
   forgotPassword,
   verifyOtp,
   resetPassword,
+  changePassword,
 };
