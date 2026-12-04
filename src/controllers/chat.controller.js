@@ -7,13 +7,13 @@ const {
   Room,
   RoomImage
 } = require('../models');
+const { markUserPendingDelivered } = require('../socket/deliveryHelper');
 const {
-  isUserOnline,
-  emitDeliveredReceipt,
-  markUserPendingDelivered,
-} = require('../socket/deliveryHelper');
-
-const isPositiveInt = (val) => /^\d+$/.test(String(val)) && Number(val) > 0;
+  isPositiveInt,
+  isParticipant,
+  sendChatMessage,
+  markConversationRead,
+} = require('../services/chat.service');
 
 const getConversationMeta = async (conversationId, currentUserId) => {
   const [unreadCount, latestMessage] = await Promise.all([
@@ -59,7 +59,7 @@ const formatRoomInfo = (room) => {
  */
 const formatConversationForUser = (conversation, currentUserId, unreadCount = 0, latestMessage = null) => {
   const plain = conversation.get ? conversation.get({ plain: true }) : conversation;
-  const isStudent = (plain.student_id === currentUserId);
+  const isStudent = Number(plain.student_id) === Number(currentUserId);
   const partnerUser = isStudent ? plain.landlord : plain.student;
 
   return {
@@ -113,17 +113,17 @@ const createOrGetConversation = async (req, res, next) => {
     const { landlord_id, room_id } = req.body;
 
     // 2. Kiểm tra landlord_id
-    if (!landlord_id || isNaN(parseInt(landlord_id, 10))) {
+    if (!isPositiveInt(landlord_id)) {
       return res.status(400).json({
         success: false,
         message: 'Vui lòng cung cấp landlord_id hợp lệ (số nguyên dương)',
       });
     }
 
-    const targetLandlordId = parseInt(landlord_id, 10);
+    const targetLandlordId = Number(landlord_id);
 
     // Không được tự chat với chính mình
-    if (targetLandlordId === studentId) {
+    if (Number(targetLandlordId) === Number(studentId)) {
       return res.status(400).json({
         success: false,
         message: 'Không thể khởi tạo cuộc trò chuyện với chính tài khoản của bạn',
@@ -371,6 +371,9 @@ const getConversations = async (req, res, next) => {
       unreadMap.set(String(u.conversation_id), parseInt(u.count, 10) || 0);
     });
 
+    // Đánh dấu đã nhận trước khi đọc tin mới nhất để response phản ánh đúng trạng thái is_delivered
+    await markUserPendingDelivered(req.app.get('io'), currentUserId);
+
     // Lấy tin nhắn mới nhất cho từng cuộc hội thoại (1 query duy nhất, tránh N+1)
     const latestMessageRows = await sequelize.query(
       `SELECT DISTINCT ON (conversation_id)
@@ -383,9 +386,6 @@ const getConversations = async (req, res, next) => {
         type: sequelize.QueryTypes.SELECT,
       }
     );
-
-    // Đánh dấu đã nhận cho các tin nhắn đối phương gửi khi người dùng tải danh sách hội thoại
-    await markUserPendingDelivered(req.app.get('io'), currentUserId);
 
     const latestMessageMap = new Map();
     latestMessageRows.forEach(msg => {
@@ -467,7 +467,7 @@ const getConversationDetail = async (req, res, next) => {
     }
 
     // Kiểm tra quyền sở hữu cuộc trò chuyện (Anti-IDOR)
-    if (conversation.student_id !== currentUserId && conversation.landlord_id !== currentUserId) {
+    if (!isParticipant(conversation, currentUserId)) {
       return res.status(403).json({
         success: false,
         message: 'Bạn không có quyền truy cập cuộc trò chuyện này',
@@ -509,130 +509,28 @@ const getConversationDetail = async (req, res, next) => {
  */
 const sendMessage = async (req, res, next) => {
   try {
-    const currentUserId = req.userId;
-    const { conversationId } = req.params;
-    const { content } = req.body;
+    const result = await sendChatMessage({
+      io: req.app.get('io'),
+      conversationId: req.params.conversationId,
+      senderId: req.userId,
+      content: req.body?.content,
+    });
 
-    if (!isPositiveInt(conversationId)) {
-      return res.status(400).json({
+    if (!result.ok) {
+      return res.status(result.status).json({
         success: false,
-        message: 'conversationId không hợp lệ',
+        message: result.message,
       });
     }
 
-    // 1. Kiểm duyệt nội dung tin nhắn
-    if (!content || typeof content !== 'string' || content.trim().length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'Nội dung tin nhắn không được để trống',
-      });
-    }
-
-    const trimmedContent = content.trim();
-
-    if (trimmedContent.length > 2000) {
-      return res.status(400).json({
-        success: false,
-        message: 'Nội dung tin nhắn tối đa 2000 ký tự',
-      });
-    }
-
-    // 2. Xác minh cuộc trò chuyện tồn tại
-    const conversation = await Conversation.findByPk(conversationId);
-    if (!conversation) {
-      return res.status(404).json({
-        success: false,
-        message: 'Không tìm thấy cuộc trò chuyện để gửi tin nhắn',
-      });
-    }
-
-    // 3. Xác minh quyền gửi tin nhắn (Chỉ người tham gia mới được gửi)
-    if (conversation.student_id !== currentUserId && conversation.landlord_id !== currentUserId) {
-      return res.status(403).json({
-        success: false,
-        message: 'Bạn không có quyền gửi tin nhắn trong cuộc trò chuyện này',
-      });
-    }
-
-    // 4. Kiểm tra người nhận online hay không để set trạng thái Đã nhận, rồi lưu DB
-    const io = req.app.get('io');
-    const recipientId = (Number(conversation.student_id) === Number(currentUserId))
-      ? Number(conversation.landlord_id)
-      : Number(conversation.student_id);
-    const delivered = await isUserOnline(io, recipientId);
-
-    const transaction = await sequelize.transaction();
-    try {
-      const message = await Message.create(
-        {
-          conversation_id: conversation.id,
-          sender_id: currentUserId, // TUYỆT ĐỐI lấy từ JWT
-          content: trimmedContent,
-          is_delivered: delivered,
-          is_read: false,
-        },
-        { transaction }
-      );
-
-      // Cập nhật mốc thời gian hoạt động gần nhất của cuộc hội thoại
-      await conversation.update(
-        { last_message_at: message.created_at },
-        { transaction }
-      );
-
-      await transaction.commit();
-
-      const responseMessage = {
-        id: message.id,
-        conversation_id: message.conversation_id,
-        sender_id: message.sender_id,
-        content: message.content,
-        is_delivered: Boolean(message.is_delivered),
-        is_read: Boolean(message.is_read),
-        created_at: message.created_at,
+    return res.status(201).json({
+      success: true,
+      message: 'Gửi tin nhắn thành công',
+      data: {
+        ...result.data,
         is_mine: true,
-      };
-
-      // Realtime Synchronization với Socket.IO (Chỉ phát tán sau khi transaction commit thành công)
-      if (io) {
-        const realtimePayload = {
-          id: message.id,
-          conversation_id: message.conversation_id,
-          sender_id: message.sender_id,
-          content: message.content,
-          is_delivered: Boolean(message.is_delivered),
-          is_read: Boolean(message.is_read),
-          created_at: message.created_at,
-        };
-
-        io.to(`conversation_${conversation.id}`).emit('new_message', realtimePayload);
-
-        io.to(`user_${recipientId}`).emit('conversation_updated', {
-          conversation_id: Number(conversation.id),
-          last_message: {
-            id: message.id,
-            content: message.content,
-            sender_id: message.sender_id,
-            is_delivered: Boolean(message.is_delivered),
-            is_read: Boolean(message.is_read),
-            created_at: message.created_at,
-          },
-        });
-
-        if (delivered) {
-          emitDeliveredReceipt(io, conversation.id, recipientId, currentUserId);
-        }
-      }
-
-      return res.status(201).json({
-        success: true,
-        message: 'Gửi tin nhắn thành công',
-        data: responseMessage,
-      });
-    } catch (saveError) {
-      await transaction.rollback();
-      throw saveError;
-    }
+      },
+    });
   } catch (error) {
     console.error('❌ [sendMessage Error]:', error);
     next(error);
@@ -668,7 +566,7 @@ const getMessages = async (req, res, next) => {
       });
     }
 
-    if (conversation.student_id !== currentUserId && conversation.landlord_id !== currentUserId) {
+    if (!isParticipant(conversation, currentUserId)) {
       return res.status(403).json({
         success: false,
         message: 'Bạn không có quyền xem tin nhắn của cuộc trò chuyện này',
@@ -730,79 +628,23 @@ const getMessages = async (req, res, next) => {
  */
 const markMessagesAsRead = async (req, res, next) => {
   try {
-    const currentUserId = req.userId;
-    const { conversationId } = req.params;
+    const result = await markConversationRead({
+      io: req.app.get('io'),
+      conversationId: req.params.conversationId,
+      userId: req.userId,
+    });
 
-    if (!isPositiveInt(conversationId)) {
-      return res.status(400).json({
+    if (!result.ok) {
+      return res.status(result.status).json({
         success: false,
-        message: 'conversationId không hợp lệ',
+        message: result.message,
       });
-    }
-
-    // 1. Xác minh cuộc trò chuyện và quyền tham gia
-    const conversation = await Conversation.findByPk(conversationId);
-    if (!conversation) {
-      return res.status(404).json({
-        success: false,
-        message: 'Không tìm thấy cuộc trò chuyện',
-      });
-    }
-
-    if (conversation.student_id !== currentUserId && conversation.landlord_id !== currentUserId) {
-      return res.status(403).json({
-        success: false,
-        message: 'Bạn không có quyền đánh dấu đã đọc cho cuộc trò chuyện này',
-      });
-    }
-
-    // 2. Cập nhật các tin nhắn do đối phương gửi mà chưa đọc/chưa nhận
-    const [updatedCount] = await Message.update(
-      { is_delivered: true, is_read: true },
-      {
-        where: {
-          conversation_id: conversation.id,
-          sender_id: { [Op.ne]: currentUserId },
-          [Op.or]: [
-            { is_read: false },
-            { is_delivered: false },
-          ],
-        },
-      }
-    );
-
-    // Realtime Synchronization với Socket.IO (Chỉ phát tán sau khi DB update thành công)
-    const io = req.app.get('io');
-    if (io) {
-      const readPayload = {
-        conversation_id: Number(conversation.id),
-        read_by: Number(currentUserId),
-        read_at: new Date().toISOString(),
-      };
-
-      const otherUserId = (Number(conversation.student_id) === Number(currentUserId))
-        ? Number(conversation.landlord_id)
-        : Number(conversation.student_id);
-
-      io.to(`conversation_${conversation.id}`).emit('messages_read', readPayload);
-      io.to(`user_${otherUserId}`).emit('messages_read', readPayload);
-
-      if (updatedCount > 0) {
-        io.to(`user_${currentUserId}`).emit('unread_count_updated', {
-          conversation_id: Number(conversation.id),
-          read_by: Number(currentUserId),
-          updated_count: updatedCount,
-        });
-      }
     }
 
     return res.json({
       success: true,
       message: 'Đã cập nhật trạng thái đã đọc thành công',
-      data: {
-        conversation_id: conversation.id,
-        updated_count: updatedCount,
-      },
+      data: result.data,
     });
   } catch (error) {
     console.error('❌ [markMessagesAsRead Error]:', error);

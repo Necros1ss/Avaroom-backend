@@ -5,11 +5,7 @@
  *   node migrations/migrate_chat.js status   --> Kiểm tra trạng thái hiện tại của bảng và indexes
  */
 
-const fs = require('fs');
-const path = require('path');
 const { sequelize } = require('../src/config/database');
-
-const sqlFilePath = path.join(__dirname, '001_create_chat_tables.sql');
 
 async function checkStatus() {
   try {

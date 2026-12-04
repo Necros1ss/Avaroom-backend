@@ -24,9 +24,11 @@ const emitDeliveredReceipt = (io, conversationId, deliveredBy, senderId = null) 
     delivered_by: Number(deliveredBy),
     delivered_at: new Date().toISOString(),
   };
-  io.to(`conversation_${Number(conversationId)}`).emit('messages_delivered', payload);
+  const emitter = io.to(`conversation_${Number(conversationId)}`);
   if (senderId) {
-    io.to(`user_${Number(senderId)}`).emit('messages_delivered', payload);
+    emitter.to(`user_${Number(senderId)}`).emit('messages_delivered', payload);
+  } else {
+    emitter.emit('messages_delivered', payload);
   }
 };
 
