@@ -19,3 +19,5 @@ npm-debug.log*
 # OS generated files
 .DS_Store
 Thumbs.db
+
+dump_vps.sql
