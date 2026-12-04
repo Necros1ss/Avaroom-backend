@@ -32,4 +32,10 @@ module.exports = {
   EMAIL_FROM: process.env.EMAIL_FROM || 'Avaroom Support <no-reply@avaroom.vn>',
 
   GOOGLE_VISION_API_KEY: process.env.GOOGLE_VISION_API_KEY || '',
+
+  // AI Recommendation (Gemini API)
+  GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
+  GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+  AI_TIMEOUT_MS: parseInt(process.env.AI_TIMEOUT_MS, 10) || 6000,
+  AI_CACHE_TTL_SEC: parseInt(process.env.AI_CACHE_TTL_SEC, 10) || 900,
 };

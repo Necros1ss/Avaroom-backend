@@ -56,6 +56,29 @@ const auth = async (req, res, next) => {
 };
 
 /**
+ * Middleware xác thực tùy chọn: nếu có Bearer token hợp lệ thì gắn req.user/req.userId,
+ * ngược lại vẫn cho qua để route public hoạt động bình thường.
+ */
+const optionalAuth = async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return next();
+    }
+    const token = authHeader.split(' ')[1];
+    const decoded = jwt.verify(token, env.JWT_SECRET);
+    const user = await User.findByPk(decoded.id);
+    if (user && user.status === 'ACTIVE') {
+      req.user = user;
+      req.userId = user.id;
+    }
+  } catch (_) {
+    // Bỏ qua token lỗi/hết hạn trên endpoint public
+  }
+  next();
+};
+
+/**
  * Middleware phân quyền (Role-based access control)
  * @param {...string} roles - Ví dụ: 'STUDENT', 'LANDLORD', 'ADMIN'
  */
@@ -141,4 +164,4 @@ const authForEkyc = async (req, res, next) => {
   }
 };
 
-module.exports = { auth, authorize, authForEkyc };
+module.exports = { auth, optionalAuth, authorize, authForEkyc };

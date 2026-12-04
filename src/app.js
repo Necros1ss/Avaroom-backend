@@ -15,6 +15,8 @@ const chatRoutes = require('./routes/chat.routes');
 const landlordRoutes = require('./routes/landlord.routes');
 const roomRoutes = require('./routes/room.routes');
 const studentRoutes = require('./routes/student.routes');
+const recommendationRoutes = require('./routes/recommendation.routes');
+const universityRoutes = require('./routes/university.routes');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -54,7 +56,8 @@ app.use('/api/chat', chatRoutes);
 app.use('/api/landlord', landlordRoutes);
 app.use('/api/rooms', roomRoutes);
 app.use('/api/student', studentRoutes);
-app.use('/api/chat', chatRoutes);
+app.use('/api/recommendations', recommendationRoutes);
+app.use('/api/universities', universityRoutes);
 
 // Error handlers
 app.use(notFound);

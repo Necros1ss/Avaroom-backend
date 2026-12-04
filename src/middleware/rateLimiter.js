@@ -36,8 +36,48 @@ const messageLimiter = rateLimit({
   },
 });
 
+// Giới hạn cho eKYC OCR: Tối đa 5 lần / 15 phút trên mỗi IP
+const ekycLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Quá nhiều yêu cầu xác thực eKYC. Vui lòng thử lại sau 15 phút.',
+  },
+});
+
+// Giới hạn cho Refresh Token: Tối đa 20 lần / 15 phút trên mỗi IP
+const refreshTokenLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Quá nhiều yêu cầu làm mới phiên đăng nhập. Vui lòng thử lại sau.',
+  },
+});
+
+// Giới hạn cho AI Recommendation: tối đa 20 lần / 15 phút trên mỗi tài khoản (tránh chặn nhầm Wi-Fi trường)
+const aiRecommendationLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyGenerator: (req) => String(req.userId || req.ip),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Bạn đang làm mới đề xuất AI quá nhanh. Vui lòng thử lại sau ít phút.',
+  },
+});
+
 module.exports = {
   loginLimiter,
   registerLimiter,
   messageLimiter,
+  ekycLimiter,
+  refreshTokenLimiter,
+  aiRecommendationLimiter,
 };

@@ -10,6 +10,9 @@ const SavedRoom = require('./SavedRoom');
 const Appointment = require('./Appointment');
 const Conversation = require('./Conversation');
 const Message = require('./Message');
+const University = require('./University');
+const StudentPreference = require('./StudentPreference');
+const RoomView = require('./RoomView');
 
 // Room <-> User (Landlord)
 User.hasMany(Room, { as: 'rooms', foreignKey: 'landlord_id', onDelete: 'CASCADE' });
@@ -94,6 +97,23 @@ Message.belongsTo(User, { as: 'sender', foreignKey: 'sender_id' });
 User.hasOne(LandlordUser, { as: 'landlordProfile', foreignKey: 'user_id', onDelete: 'CASCADE' });
 LandlordUser.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
 
+User.hasOne(StudentUser, { as: 'studentProfile', foreignKey: 'user_id', onDelete: 'CASCADE' });
+StudentUser.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
+
+// StudentUser <-> University
+University.hasMany(StudentUser, { as: 'students', foreignKey: 'university_id' });
+StudentUser.belongsTo(University, { as: 'university', foreignKey: 'university_id' });
+
+// User <-> StudentPreference (1-1)
+User.hasOne(StudentPreference, { as: 'preference', foreignKey: 'user_id', onDelete: 'CASCADE' });
+StudentPreference.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
+
+// RoomView <-> Room & User
+Room.hasMany(RoomView, { as: 'views', foreignKey: 'room_id', onDelete: 'CASCADE' });
+RoomView.belongsTo(Room, { as: 'room', foreignKey: 'room_id' });
+User.hasMany(RoomView, { as: 'roomViews', foreignKey: 'user_id', onDelete: 'SET NULL' });
+RoomView.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
+
 module.exports = {
   User,
   StudentUser,
@@ -107,4 +127,7 @@ module.exports = {
   Appointment,
   Conversation,
   Message,
+  University,
+  StudentPreference,
+  RoomView,
 };
