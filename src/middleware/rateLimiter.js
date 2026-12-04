@@ -24,18 +24,6 @@ const registerLimiter = rateLimit({
   },
 });
 
-// Giới hạn cho Gửi tin nhắn chat: Tối đa 60 tin nhắn / 1 phút trên mỗi IP
-const messageLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    message: 'Bạn gửi tin nhắn quá nhanh. Vui lòng thử lại sau ít giây.',
-  },
-});
-
 // Giới hạn cho eKYC OCR: Tối đa 5 lần / 15 phút trên mỗi IP
 const ekycLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -76,7 +64,6 @@ const aiRecommendationLimiter = rateLimit({
 module.exports = {
   loginLimiter,
   registerLimiter,
-  messageLimiter,
   ekycLimiter,
   refreshTokenLimiter,
   aiRecommendationLimiter,
