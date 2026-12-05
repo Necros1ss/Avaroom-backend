@@ -17,6 +17,7 @@ const roomRoutes = require('./routes/room.routes');
 const studentRoutes = require('./routes/student.routes');
 const recommendationRoutes = require('./routes/recommendation.routes');
 const universityRoutes = require('./routes/university.routes');
+const notificationRoutes = require('./routes/notification.routes');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -58,6 +59,7 @@ app.use('/api/rooms', roomRoutes);
 app.use('/api/student', studentRoutes);
 app.use('/api/recommendations', recommendationRoutes);
 app.use('/api/universities', universityRoutes);
+app.use('/api/notifications', notificationRoutes);
 
 // Error handlers
 app.use(notFound);
