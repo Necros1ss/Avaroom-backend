@@ -13,7 +13,10 @@ const Message = require('./Message');
 const University = require('./University');
 const StudentPreference = require('./StudentPreference');
 const RoomView = require('./RoomView');
+const Review = require('./Review');
 const Notification = require('./Notification');
+const DeviceToken = require('./DeviceToken');
+const RoommatePost = require('./RoommatePost');
 
 // Room <-> User (Landlord)
 User.hasMany(Room, { as: 'rooms', foreignKey: 'landlord_id', onDelete: 'CASCADE' });
@@ -115,9 +118,23 @@ RoomView.belongsTo(Room, { as: 'room', foreignKey: 'room_id' });
 User.hasMany(RoomView, { as: 'roomViews', foreignKey: 'user_id', onDelete: 'SET NULL' });
 RoomView.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
 
-// User <-> Notification
+// Review <-> Room & User (Student)
+Room.hasMany(Review, { as: 'reviews', foreignKey: 'room_id', onDelete: 'CASCADE' });
+Review.belongsTo(Room, { as: 'room', foreignKey: 'room_id' });
+User.hasMany(Review, { as: 'reviews', foreignKey: 'student_id', onDelete: 'CASCADE' });
+Review.belongsTo(User, { as: 'student', foreignKey: 'student_id' });
+
+// Notification & DeviceToken <-> User
 User.hasMany(Notification, { as: 'notifications', foreignKey: 'user_id', onDelete: 'CASCADE' });
 Notification.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
+User.hasMany(DeviceToken, { as: 'deviceTokens', foreignKey: 'user_id', onDelete: 'CASCADE' });
+DeviceToken.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
+
+// RoommatePost <-> User (Author) & Room
+User.hasMany(RoommatePost, { as: 'roommatePosts', foreignKey: 'author_id', onDelete: 'CASCADE' });
+RoommatePost.belongsTo(User, { as: 'author', foreignKey: 'author_id' });
+Room.hasMany(RoommatePost, { as: 'roommatePosts', foreignKey: 'room_id', onDelete: 'SET NULL' });
+RoommatePost.belongsTo(Room, { as: 'room', foreignKey: 'room_id' });
 
 module.exports = {
   User,
@@ -135,5 +152,8 @@ module.exports = {
   University,
   StudentPreference,
   RoomView,
+  Review,
   Notification,
+  DeviceToken,
+  RoommatePost,
 };

@@ -7,6 +7,8 @@ const NOTIFICATION_TYPES = [
   'REPORT_UPDATE',
   'SYSTEM_ALERT',
   'CHAT_MESSAGE',
+  'REVIEW',
+  'SYSTEM',
 ];
 
 /**

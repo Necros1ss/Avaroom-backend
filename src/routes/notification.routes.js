@@ -10,6 +10,7 @@ const {
   markAsRead,
   markAllAsRead,
   deleteNotification,
+  registerDeviceToken,
 } = require('../controllers/notification.controller');
 
 const listNotificationsValidation = [
@@ -40,10 +41,11 @@ const idParamValidation = [
 // Tất cả API Notifications yêu cầu JWT hợp lệ và chỉ cho phép STUDENT hoặc LANDLORD
 router.use(auth, authorize('STUDENT', 'LANDLORD'));
 
-// Đặt /unread-count và /read-all trước các route có param :id
+// Đặt /unread-count, /read-all, /device-token trước các route có param :id
 router.get('/', listNotificationsValidation, validate, getNotifications);
 router.get('/unread-count', getUnreadCount);
 router.patch('/read-all', markAllAsRead);
+router.post('/device-token', registerDeviceToken);
 router.patch('/:id/read', idParamValidation, validate, markAsRead);
 router.delete('/:id', idParamValidation, validate, deleteNotification);
 

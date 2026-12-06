@@ -1,3 +1,4 @@
+const { Op } = require('sequelize');
 const { extractTextFromBuffer, parseFrontCCCD, parseBackCCCD } = require('../services/ocr.service');
 const { sequelize } = require('../config/database');
 const LandlordUser = require('../models/LandlordUser');
@@ -28,6 +29,12 @@ const verifyLandlordEkyc = async (req, res, next) => {
             backFile.buffer ? extractTextFromBuffer(backFile.buffer) : Promise.resolve(''),
         ]);
 
+        for (const r of [frontResult, backResult]) {
+            if (r.status === 'rejected' && r.reason?.statusCode) {
+                throw r.reason;
+            }
+        }
+
         const frontText = frontResult.status === 'fulfilled' ? frontResult.value : '';
         const backText = backResult.status === 'fulfilled' ? backResult.value : '';
 
@@ -42,10 +49,37 @@ const verifyLandlordEkyc = async (req, res, next) => {
             });
         }
 
+        const hasValidBackCccd = Boolean(
+            backData.issue_date ||
+            backData.issue_place ||
+            /Cục\s+Cảnh\s+sát|Bộ\s+Công\s+an|Đặc\s*điểm\s*nhận\s*dạng|Ngày,?\s*tháng,?\s*năm|Date\s+of\s+issue/i.test(backText)
+        );
+        if (!hasValidBackCccd) {
+            return res.status(422).json({
+                success: false,
+                message: 'Không thể nhận diện mặt sau CCCD. Vui lòng chụp lại ảnh mặt sau rõ nét, đủ ánh sáng.',
+            });
+        }
+
         // 2. Cập nhật CCCD và kích hoạt tài khoản chủ trọ trong 1 transaction
         const userId = req.user.id;
         const transaction = await sequelize.transaction();
         try {
+            const duplicateCccd = await LandlordUser.findOne({
+                where: {
+                    identity_card_number: extractedData.id_card_number,
+                    user_id: { [Op.ne]: userId },
+                },
+                transaction,
+            });
+            if (duplicateCccd) {
+                await transaction.rollback();
+                return res.status(409).json({
+                    success: false,
+                    message: 'Số CCCD này đã được sử dụng cho tài khoản khác.',
+                });
+            }
+
             await LandlordUser.update(
                 { identity_card_number: extractedData.id_card_number },
                 { where: { user_id: userId }, transaction }
@@ -56,7 +90,7 @@ const verifyLandlordEkyc = async (req, res, next) => {
             );
             await transaction.commit();
         } catch (txError) {
-            await transaction.rollback();
+            if (!transaction.finished) await transaction.rollback();
             throw txError;
         }
 

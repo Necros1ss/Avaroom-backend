@@ -37,7 +37,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-    CREATE TYPE notification_type AS ENUM ('APPOINTMENT', 'ROOM_APPROVAL', 'REPORT_UPDATE', 'SYSTEM_ALERT', 'CHAT_MESSAGE');
+    CREATE TYPE notification_type AS ENUM ('APPOINTMENT', 'ROOM_APPROVAL', 'REPORT_UPDATE', 'SYSTEM_ALERT', 'CHAT_MESSAGE', 'REVIEW', 'SYSTEM');
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
@@ -300,14 +300,21 @@ CREATE TABLE IF NOT EXISTS roommate_posts (
     university_id BIGINT REFERENCES universities(id) ON DELETE SET NULL,
     title VARCHAR(255) NOT NULL,
     description TEXT NOT NULL,
+    needed_count INT NOT NULL DEFAULT 1,
+    price_per_person DECIMAL(12, 2),
     budget_max DECIMAL(12, 2),
-    gender_preference VARCHAR(20) DEFAULT 'ANY',
-    status VARCHAR(50) DEFAULT 'OPEN',
+    gender_preference VARCHAR(20) NOT NULL DEFAULT 'ANY',
+    lifestyle_tags TEXT[] NOT NULL DEFAULT '{}',
+    move_in_date DATE,
+    interested_count INT NOT NULL DEFAULT 0,
+    status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_roommate_posts_author ON roommate_posts(author_id);
 CREATE INDEX IF NOT EXISTS idx_roommate_posts_uni ON roommate_posts(university_id);
+CREATE INDEX IF NOT EXISTS idx_roommate_posts_room ON roommate_posts(room_id);
+CREATE INDEX IF NOT EXISTS idx_roommate_posts_status ON roommate_posts(status);
 
 -- 9. THÔNG BÁO & LOGS
 CREATE TABLE IF NOT EXISTS notifications (

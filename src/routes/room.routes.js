@@ -2,16 +2,19 @@ const express = require('express');
 const router = express.Router();
 const { body, param, query } = require('express-validator');
 const { auth, optionalAuth, authorize } = require('../middleware/auth.middleware');
+const upload = require('../middleware/upload.middleware');
 const validate = require('../middleware/validate');
 const {
   getRooms,
   getRoomsOnMap,
   getRoomById,
+  uploadRoomImages,
   createRoom,
   updateRoom,
   deleteRoom,
   getMyRooms,
 } = require('../controllers/room.controller');
+const { getRoomReviews } = require('../controllers/review.controller');
 
 const ROOM_TYPES = ['DORMITORY', 'PRIVATE_ROOM', 'SHARED_ROOM', 'MINI_APARTMENT', 'WHOLE_HOUSE'];
 const ROOM_STATUSES = ['AVAILABLE', 'RENTED', 'HIDDEN'];
@@ -85,14 +88,18 @@ const updateRoomValidation = [
   body('room_status').optional().isIn(ROOM_STATUSES).withMessage('room_status không hợp lệ'),
   body('latitude').optional().isFloat({ min: -90, max: 90 }).withMessage('latitude không hợp lệ'),
   body('longitude').optional().isFloat({ min: -180, max: 180 }).withMessage('longitude không hợp lệ'),
+  body('amenity_ids').optional().isArray().withMessage('amenity_ids phải là mảng'),
+  body('amenity_ids.*').optional().isInt({ min: 1 }).withMessage('amenity_id không hợp lệ'),
 ];
 
-// ─── LANDLORD ONLY (Đặt /landlord/my-rooms trước /:id) ───────────────────────
+// ─── LANDLORD ONLY (Đặt /landlord/my-rooms & /upload-images trước /:id) ──────
 router.get('/landlord/my-rooms', auth, authorize('LANDLORD'), getMyRooms);   // GET /api/rooms/landlord/my-rooms
+router.post('/upload-images', auth, authorize('LANDLORD'), upload.array('images', 10), uploadRoomImages);
 
 // ─── PUBLIC (Sinh viên không cần đăng nhập để xem danh sách & chi tiết) ───────
 router.get('/', listRoomsValidation, validate, getRooms);                      // GET /api/rooms
 router.get('/map', mapRoomsValidation, validate, getRoomsOnMap);               // GET /api/rooms/map (Map View)
+router.get('/:id/reviews', idParamValidation, validate, getRoomReviews);       // GET /api/rooms/:id/reviews
 router.get('/:id', optionalAuth, idParamValidation, validate, getRoomById);    // GET /api/rooms/:id
 
 // ─── LANDLORD ONLY (Cần đăng nhập + role LANDLORD) ────────────────────────────

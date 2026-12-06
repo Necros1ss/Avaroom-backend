@@ -1,6 +1,7 @@
 const { Appointment, Room, RoomImage, User } = require('../models');
 const { Op } = require('sequelize');
 const { sequelize } = require('../config/database');
+const { createNotification } = require('../services/notification.service');
 
 /**
  * Chuẩn hóa chuỗi thời gian HH:mm sang dạng chuẩn HH:mm:ss
@@ -34,6 +35,33 @@ const calculateEndTime = (startTimeStr, durationMinutes = 60) => {
   const endM = String(date.getMinutes()).padStart(2, '0');
   const endS = String(date.getSeconds()).padStart(2, '0');
   return `${endH}:${endM}:${endS}`;
+};
+
+const parseAndValidateSlot = (appointment_date, start_time, end_time) => {
+  if (!appointment_date || !start_time) {
+    return { error: 'Vui lòng cung cấp đầy đủ: appointment_date (YYYY-MM-DD), start_time (HH:mm)' };
+  }
+
+  const reqDate = new Date(`${appointment_date}T00:00:00`);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  if (isNaN(reqDate.getTime())) {
+    return { error: 'Định dạng ngày hẹn không hợp lệ (YYYY-MM-DD)' };
+  }
+
+  if (reqDate < today) {
+    return { error: 'Không thể đặt lịch xem phòng vào ngày trong quá khứ' };
+  }
+
+  const reqStartTime = normalizeTime(start_time);
+  const reqEndTime = end_time ? normalizeTime(end_time) : calculateEndTime(start_time, 60);
+
+  if (reqEndTime <= reqStartTime) {
+    return { error: 'Thời gian kết thúc phải sau thời gian bắt đầu' };
+  }
+
+  return { reqStartTime, reqEndTime };
 };
 
 /**
@@ -103,36 +131,12 @@ const createAppointment = async (req, res, next) => {
       });
     }
 
-    const reqDate = new Date(`${appointment_date}T00:00:00`);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    if (isNaN(reqDate.getTime())) {
+    const slot = parseAndValidateSlot(appointment_date, start_time, end_time);
+    if (slot.error) {
       await transaction.rollback();
-      return res.status(400).json({
-        success: false,
-        message: 'Định dạng ngày hẹn không hợp lệ (YYYY-MM-DD)',
-      });
+      return res.status(400).json({ success: false, message: slot.error });
     }
-
-    if (reqDate < today) {
-      await transaction.rollback();
-      return res.status(400).json({
-        success: false,
-        message: 'Không thể đặt lịch xem phòng vào ngày trong quá khứ',
-      });
-    }
-
-    const reqStartTime = normalizeTime(start_time);
-    const reqEndTime = end_time ? normalizeTime(end_time) : calculateEndTime(start_time, 60);
-
-    if (reqEndTime <= reqStartTime) {
-      await transaction.rollback();
-      return res.status(400).json({
-        success: false,
-        message: 'Thời gian kết thúc phải sau thời gian bắt đầu',
-      });
-    }
+    const { reqStartTime, reqEndTime } = slot;
 
     // 2. Khóa dòng Room trong transaction để chống double booking (TOCTOU)
     const room = await Room.findByPk(room_id, {
@@ -221,13 +225,21 @@ const createAppointment = async (req, res, next) => {
 
     await transaction.commit();
 
+    createNotification({
+      userId: room.landlord_id,
+      title: 'Yêu cầu xem phòng mới',
+      body: `Có sinh viên đặt lịch xem phòng "${room.title}" vào ${appointment_date} lúc ${start_time}.`,
+      type: 'APPOINTMENT',
+      referenceId: appointment.id,
+    });
+
     return res.status(201).json({
       success: true,
       message: 'Đặt lịch xem phòng thành công! Đang chờ chủ trọ xác nhận.',
       data: appointment,
     });
   } catch (error) {
-    await transaction.rollback();
+    if (!transaction.finished) await transaction.rollback();
     console.error('❌ [createAppointment Error]:', error);
     next(error);
   }
@@ -301,6 +313,7 @@ const getMyAppointments = async (req, res, next) => {
               id: plain.room.id,
               title: plain.room.title,
               price: plain.room.price,
+              room_status: plain.room.room_status,
               address: `${plain.room.street_address}, ${plain.room.ward}, ${plain.room.district}, ${plain.room.province}`,
               thumbnail_url: coverImg ? coverImg.image_url : null,
             }
@@ -381,6 +394,7 @@ const getAppointmentDetail = async (req, res, next) => {
               id: plain.room.id,
               title: plain.room.title,
               price: plain.room.price,
+              room_status: plain.room.room_status,
               address: `${plain.room.street_address}, ${plain.room.ward}, ${plain.room.district}, ${plain.room.province}`,
               thumbnail_url: coverImg ? coverImg.image_url : null,
             }
@@ -403,7 +417,7 @@ const cancelAppointment = async (req, res, next) => {
   try {
     const studentId = req.user.id;
     const { id } = req.params;
-    const { cancellation_reason } = req.body;
+    const { cancellation_reason } = req.body || {};
 
     const appointment = await Appointment.findOne({
       where: { id, student_id: studentId },
@@ -426,6 +440,14 @@ const cancelAppointment = async (req, res, next) => {
     appointment.status = 'CANCELLED';
     appointment.cancellation_reason = cancellation_reason || 'Sinh viên hủy lịch hẹn';
     await appointment.save();
+
+    createNotification({
+      userId: appointment.landlord_id,
+      title: 'Sinh viên đã hủy lịch hẹn',
+      body: `Lịch hẹn ngày ${appointment.appointment_date} lúc ${appointment.start_time} đã bị hủy.`,
+      type: 'APPOINTMENT',
+      referenceId: appointment.id,
+    });
 
     return res.json({
       success: true,
@@ -473,6 +495,107 @@ const checkStudentRoomAppointment = async (req, res, next) => {
   }
 };
 
+/**
+ * PATCH /api/student/appointments/:id/reschedule
+ * Sinh viên đổi ngày/giờ lịch hẹn xem phòng
+ */
+const rescheduleAppointment = async (req, res, next) => {
+  const { appointment_date, start_time, end_time, student_note } = req.body || {};
+  const slot = parseAndValidateSlot(appointment_date, start_time, end_time);
+  if (slot.error) {
+    return res.status(400).json({ success: false, message: slot.error });
+  }
+  const { reqStartTime, reqEndTime } = slot;
+
+  const transaction = await sequelize.transaction();
+  try {
+    const studentId = req.user.id;
+    const { id } = req.params;
+
+    const appointment = await Appointment.findOne({
+      where: { id, student_id: studentId },
+      transaction,
+    });
+    if (!appointment) {
+      await transaction.rollback();
+      return res.status(404).json({
+        success: false,
+        message: 'Lịch hẹn không tồn tại hoặc bạn không có quyền thay đổi',
+      });
+    }
+    if (!['PENDING', 'CONFIRMED'].includes(appointment.status)) {
+      await transaction.rollback();
+      return res.status(400).json({
+        success: false,
+        message: `Không thể đổi lịch hẹn đã ở trạng thái ${appointment.status}`,
+      });
+    }
+
+    await Room.findByPk(appointment.room_id, {
+      lock: transaction.LOCK.UPDATE,
+      transaction,
+    });
+
+    const conflict = await Appointment.findOne({
+      where: {
+        room_id: appointment.room_id,
+        appointment_date,
+        status: { [Op.in]: ['PENDING', 'CONFIRMED'] },
+        id: { [Op.ne]: appointment.id },
+        [Op.and]: [
+          { start_time: { [Op.lt]: reqEndTime } },
+          {
+            [Op.or]: [
+              { end_time: { [Op.gt]: reqStartTime } },
+              { end_time: null, start_time: reqStartTime },
+            ],
+          },
+        ],
+      },
+      transaction,
+    });
+    if (conflict) {
+      await transaction.rollback();
+      return res.status(409).json({
+        success: false,
+        message: 'Khung giờ này đã có người đặt, vui lòng chọn khung giờ khác',
+      });
+    }
+
+    appointment.appointment_date = appointment_date;
+    appointment.start_time = reqStartTime;
+    appointment.end_time = reqEndTime;
+    if (student_note !== undefined) appointment.student_note = student_note;
+    appointment.status = 'PENDING';
+    await appointment.save({ transaction });
+    await transaction.commit();
+
+    createNotification({
+      userId: appointment.landlord_id,
+      title: 'Yêu cầu đổi lịch hẹn',
+      body: `Sinh viên đã đổi lịch xem phòng sang ${appointment_date} lúc ${reqStartTime.slice(0, 5)}.`,
+      type: 'APPOINTMENT',
+      referenceId: appointment.id,
+    });
+
+    return res.json({
+      success: true,
+      message: 'Đổi lịch hẹn thành công! Đang chờ chủ trọ xác nhận lại.',
+      data: {
+        id: appointment.id,
+        appointment_date: appointment.appointment_date,
+        start_time: appointment.start_time,
+        end_time: appointment.end_time,
+        status: appointment.status,
+      },
+    });
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    console.error('❌ [rescheduleAppointment Error]:', error);
+    next(error);
+  }
+};
+
 module.exports = {
   getOccupiedSlots,
   checkStudentRoomAppointment,
@@ -480,4 +603,5 @@ module.exports = {
   getMyAppointments,
   getAppointmentDetail,
   cancelAppointment,
+  rescheduleAppointment,
 };

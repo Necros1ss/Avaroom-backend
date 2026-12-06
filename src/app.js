@@ -1,5 +1,6 @@
 const express = require('express');
 const http = require('http');
+const path = require('path');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
@@ -27,10 +28,16 @@ const server = http.createServer(app);
 const io = initSocket(server);
 app.set('io', io);
 
+const corsOrigins = env.CORS_ORIGIN === '*'
+  ? '*'
+  : env.CORS_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean);
+
 // Middleware
-app.use(helmet());
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
 app.use(cors({
-  origin: '*',
+  origin: corsOrigins,
+  credentials: corsOrigins !== '*',
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization'],
 }));

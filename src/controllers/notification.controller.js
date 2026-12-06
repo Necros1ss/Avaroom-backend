@@ -1,4 +1,4 @@
-const { Notification } = require('../models');
+const { Notification, DeviceToken } = require('../models');
 
 const toBigIntJsonValue = (val) => {
   if (val === null || val === undefined) return null;
@@ -237,11 +237,42 @@ const deleteNotification = async (req, res, next) => {
   }
 };
 
+/**
+ * POST /api/notifications/device-token
+ * Đăng ký FCM token để nhận push notification trên thiết bị
+ */
+const registerDeviceToken = async (req, res, next) => {
+  try {
+    const { fcm_token, platform = 'ANDROID' } = req.body || {};
+    if (!fcm_token || !String(fcm_token).trim()) {
+      return res.status(400).json({ success: false, message: 'fcm_token không được để trống' });
+    }
+    const tokenStr = String(fcm_token).trim();
+    const existing = await DeviceToken.findOne({ where: { fcm_token: tokenStr } });
+    if (existing) {
+      existing.user_id = req.userId;
+      existing.platform = platform;
+      await existing.save();
+    } else {
+      await DeviceToken.create({
+        user_id: req.userId,
+        fcm_token: tokenStr,
+        platform,
+      });
+    }
+    return res.json({ success: true, message: 'Đăng ký thiết bị nhận thông báo thành công' });
+  } catch (error) {
+    console.error('❌ [registerDeviceToken Error]:', error);
+    next(error);
+  }
+};
+
 module.exports = {
   getNotifications,
   getUnreadCount,
   markAsRead,
   markAllAsRead,
   deleteNotification,
+  registerDeviceToken,
   formatNotification,
 };

@@ -1,4 +1,5 @@
 const { Server } = require('socket.io');
+const env = require('../config/env');
 const socketAuth = require('./socketAuth');
 const registerChatHandlers = require('./chatHandler');
 const { markUserPendingDelivered } = require('./deliveryHelper');
@@ -9,12 +10,16 @@ const { markUserPendingDelivered } = require('./deliveryHelper');
  * @returns {import('socket.io').Server}
  */
 const initSocket = (httpServer) => {
+  const corsOrigins = env.CORS_ORIGIN === '*'
+    ? '*'
+    : env.CORS_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean);
+
   const io = new Server(httpServer, {
     cors: {
-      origin: '*',
+      origin: corsOrigins,
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
       allowedHeaders: ['Content-Type', 'Authorization'],
-      credentials: true,
+      credentials: corsOrigins !== '*',
     },
     pingTimeout: 20000,
     pingInterval: 25000,

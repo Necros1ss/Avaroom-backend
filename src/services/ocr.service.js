@@ -5,55 +5,132 @@
  */
 const env = require('../config/env');
 
+const createHttpError = (statusCode, message) => {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+};
+
+const detectImageMeta = (buf) => {
+  if (buf && buf.length >= 12) {
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      return { mime: 'image/png', filename: 'card.png' };
+    }
+    if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+      return { mime: 'image/webp', filename: 'card.webp' };
+    }
+  }
+  return { mime: 'image/jpeg', filename: 'card.jpg' };
+};
+
 async function extractTextFromBuffer(imageBuffer) {
   if (!imageBuffer || imageBuffer.length === 0) return '';
 
-  const apiKeys = [
-    env.OCR_SPACE_API_KEY,
-    ...(env.NODE_ENV !== 'production' ? ['helloworld'] : []),
-  ].filter(Boolean);
+  const maxBytes = (env.OCR_MAX_FILE_SIZE_KB || 1024) * 1024;
+  if (imageBuffer.length > maxBytes) {
+    throw createHttpError(
+      413,
+      `Ảnh vượt quá dung lượng tối đa cho phép (${env.OCR_MAX_FILE_SIZE_KB || 1024}KB). Vui lòng nén ảnh hoặc giảm độ phân giải trước khi tải lên.`
+    );
+  }
+
+  const configuredKeys = Array.isArray(env.OCR_SPACE_API_KEYS) && env.OCR_SPACE_API_KEYS.length > 0
+    ? env.OCR_SPACE_API_KEYS
+    : [env.OCR_SPACE_API_KEY];
+  const apiKeys = Array.from(
+    new Set([
+      ...configuredKeys,
+      ...(env.NODE_ENV !== 'production' ? ['helloworld'] : []),
+    ].filter(Boolean))
+  );
+
+  if (apiKeys.length === 0) {
+    console.error('❌ [OCR Service] Thiếu OCR_SPACE_API_KEYS / OCR_SPACE_API_KEY');
+    throw createHttpError(503, 'Dịch vụ nhận diện OCR chưa được cấu hình (thiếu OCR_SPACE_API_KEY).');
+  }
+
+  const { mime, filename } = detectImageMeta(imageBuffer);
+  let lastServiceError = null;
+
   for (const apiKey of apiKeys) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
-    try {
-      const blob = new Blob([imageBuffer], { type: 'image/jpeg' });
-      const fd = new FormData();
-      fd.append('apikey', apiKey);
-      fd.append('language', 'vnm');
-      fd.append('isOverlayRequired', 'false');
-      fd.append('detectOrientation', 'true');
-      fd.append('scale', 'true');
-      fd.append('OCREngine', '2');
-      fd.append('file', blob, 'cccd.jpg');
+    for (const engine of ['2', '1']) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      try {
+        const blob = new Blob([imageBuffer], { type: mime });
+        const fd = new FormData();
+        fd.append('apikey', apiKey);
+        fd.append('language', 'vnm');
+        fd.append('isOverlayRequired', 'false');
+        fd.append('detectOrientation', 'true');
+        fd.append('scale', 'true');
+        fd.append('OCREngine', engine);
+        fd.append('file', blob, filename);
 
-      const response = await fetch('https://api.ocr.space/parse/image', {
-        method: 'POST',
-        body: fd,
-        signal: controller.signal,
-      });
+        const response = await fetch('https://api.ocr.space/parse/image', {
+          method: 'POST',
+          body: fd,
+          signal: controller.signal,
+        });
 
-      if (!response.ok) {
-        console.warn(`⚠️ OCR HTTP ${response.status}`);
-        continue;
-      }
-
-      const data = await response.json();
-
-      if (data.ParsedResults && data.ParsedResults.length > 0) {
-        const text = data.ParsedResults[0].ParsedText || '';
-        if (text.trim().length > 0) {
-          return text;
+        if (response.status === 413) {
+          throw createHttpError(413, 'Ảnh vượt quá dung lượng tối đa cho phép của dịch vụ OCR.');
         }
-      }
 
-      if (data.ErrorMessage) {
-        console.warn('⚠️ OCR Service Message:', data.ErrorMessage);
+        if (response.status === 429) {
+          console.warn(`⚠️ OCR HTTP 429 (Engine ${engine})`);
+          lastServiceError = createHttpError(429, 'Dịch vụ nhận diện OCR đang quá tải. Vui lòng thử lại sau ít phút.');
+          break; // Key hiện tại bị rate limit, chuyển sang key khác
+        }
+
+        if (!response.ok) {
+          console.warn(`⚠️ OCR HTTP ${response.status} (Engine ${engine})`);
+          lastServiceError = createHttpError(503, 'Dịch vụ nhận diện OCR tạm thời gián đoạn. Vui lòng thử lại sau.');
+          continue;
+        }
+
+        const data = await response.json();
+
+        if (data.ParsedResults && data.ParsedResults.length > 0) {
+          const text = data.ParsedResults[0].ParsedText || '';
+          if (text.trim().length > 0) {
+            return text;
+          }
+        }
+
+        if (!data.IsErroredOnProcessing) {
+          lastServiceError = null;
+        }
+
+        if (data.ErrorMessage) {
+          const errMsg = Array.isArray(data.ErrorMessage) ? data.ErrorMessage.join('; ') : String(data.ErrorMessage);
+          console.warn(`⚠️ OCR Service Message (Engine ${engine}):`, errMsg);
+          if (/file\s*size|1024|too\s*large/i.test(errMsg)) {
+            throw createHttpError(413, 'Ảnh vượt quá dung lượng tối đa cho phép của dịch vụ OCR.');
+          }
+          if (/too\s*small|resolution|corrupt|invalid.*image/i.test(errMsg)) {
+            lastServiceError = createHttpError(422, 'Ảnh có độ phân giải quá nhỏ hoặc không hợp lệ. Vui lòng chụp lại ảnh rõ nét hơn.');
+          } else if (data.IsErroredOnProcessing) {
+            lastServiceError = createHttpError(503, 'Dịch vụ nhận diện OCR gặp lỗi khi xử lý ảnh. Vui lòng thử lại.');
+          }
+        }
+      } catch (err) {
+        if (err.statusCode) throw err;
+        console.warn(`⚠️ OCR fetch error (Engine ${engine}): ${err.message}`);
+        lastServiceError = createHttpError(
+          503,
+          err.name === 'AbortError'
+            ? 'Dịch vụ nhận diện OCR phản hồi quá chậm. Vui lòng thử lại.'
+            : 'Không thể kết nối tới dịch vụ nhận diện OCR. Vui lòng thử lại sau.'
+        );
+      } finally {
+        clearTimeout(timeoutId);
       }
-    } catch (err) {
-      console.warn(`⚠️ OCR fetch error: ${err.message}`);
-    } finally {
-      clearTimeout(timeoutId);
     }
+  }
+
+  if (lastServiceError) {
+    throw lastServiceError;
   }
 
   return '';
@@ -80,7 +157,7 @@ function parseFrontCCCD(rawText) {
 
   // 1. Số CCCD (12 chữ số)
   const cccdMatch = cleanText.match(/\b\d{12}\b/)
-    || cleanText.match(/(?:Số|No\.?|Số\s*\/\s*No\.?)[\s:.]*([0-9\s]{12,16})/i);
+    || cleanText.match(/(?:Số\s*định\s*danh\s*cá\s*nhân|Số|No\.?|Số\s*\/\s*No\.?)[\s:.]*([0-9\s]{12,16})/i);
 
   if (cccdMatch) {
     const cleanDigits = (cccdMatch[1] || cccdMatch[0]).replace(/\s+/g, '');
@@ -96,9 +173,10 @@ function parseFrontCCCD(rawText) {
     }
   }
 
-  // 2. Họ và tên (ưu tiên dòng kế tiếp sau nhãn "Họ và tên / Full name", sau đó mới xét cùng dòng)
-  const nextLineNameMatch = cleanText.match(/(?:Họ và tên|Full name|Họ tên|Ho va ten)[^\n]*\n+\s*([A-ZÀ-Ỹ][A-ZÀ-Ỹ\s]{2,40})/);
-  const sameLineNameMatch = cleanText.match(/(?:Họ và tên|Full name|Họ tên|Ho va ten)\s*[:.]\s*([A-ZÀ-Ỹ][A-ZÀ-Ỹ\s]{2,40})/);
+  // 2. Họ và tên (ưu tiên dòng kế tiếp sau nhãn, sau đó mới xét cùng dòng)
+  const nameLabel = '(?:Họ,?\\s*chữ\\s*đệm\\s*và\\s*tên\\s*khai\\s*sinh|Họ và tên|Full name|Họ tên|Ho va ten)';
+  const nextLineNameMatch = cleanText.match(new RegExp(`${nameLabel}[^\\n]*\\n+\\s*([A-ZÀ-Ỹ][A-ZÀ-Ỹ\\s]{2,40})`));
+  const sameLineNameMatch = cleanText.match(new RegExp(`${nameLabel}\\s*[:.]\\s*([A-ZÀ-Ỹ][A-ZÀ-Ỹ\\s]{2,40})`));
   const rawNameCandidate = (nextLineNameMatch && nextLineNameMatch[1]) || (sameLineNameMatch && sameLineNameMatch[1]);
 
   if (rawNameCandidate) {
@@ -125,34 +203,42 @@ function parseFrontCCCD(rawText) {
   }
 
   // 3. Ngày sinh (dd/mm/yyyy hoặc dd-mm-yyyy)
-  const dobMatch = cleanText.match(/(?:Ngày sinh|Date of birth|Sinh ngày)[\s:.]*(\d{2}[\/\.-]\d{2}[\/\.-]\d{4})/i)
+  const dobMatch = cleanText.match(/(?:Ngày,?\s*tháng,?\s*năm\s*sinh|Ngày sinh|Date of birth|Sinh ngày)[\s:.]*(\d{2}[\/\.-]\d{2}[\/\.-]\d{4})/i)
     || cleanText.match(/(\d{2}[\/\.-]\d{2}[\/\.-]\d{4})/);
   if (dobMatch) {
     result.dob = dobMatch[1].replace(/[\.-]/g, '/');
   }
 
-  // 4. Giới tính
-  if (/giới tính[:\s]*nam/i.test(cleanText) || /\bNam\b/.test(cleanText)) {
-    result.gender = 'Nam';
-  } else if (/giới tính[:\s]*nữ/i.test(cleanText) || /\bNữ\b/i.test(cleanText)) {
-    result.gender = 'Nữ';
+  // 4. Giới tính (không dùng \b quanh chữ có dấu "Nữ" vì JS \b chỉ khớp ASCII)
+  const labeledGender = cleanText.match(/(?:giới\s*tính|sex)[^\n]*?(nam|nữ)/iu);
+  const standaloneGender = labeledGender || cleanText.match(/(?:^|[^\p{L}])(nữ|nam)(?:$|[^\p{L}])/iu);
+  if (standaloneGender) {
+    result.gender = standaloneGender[1].toLowerCase() === 'nữ' ? 'Nữ' : 'Nam';
   }
 
   // 5. Nơi thường trú
-  const resMatch = cleanText.match(/(?:Nơi thường trú|Place of residence|Thường trú)[\s:.]*([^\n]+(?:\n[^\n]+)?)/i);
+  const resMatch = cleanText.match(
+    /(?:Nơi\s*thường\s*trú|Place\s*of\s*residence|Thường\s*trú)(?:\s*\/\s*Place\s*of\s*residence)?[^\S\n]*[:.\-]*[^\S\n]*(?:\n[^\S\n]*)?([^\n]+(?:\n[^\n]+)?)/i
+  );
   if (resMatch) {
-    let residence = resMatch[1].replace(/\n/g, ', ').replace(/Có giá trị đến.*/i, '').trim();
+    let residence = resMatch[1]
+      .replace(/\n/g, ', ')
+      .replace(/Có giá trị đến.*/is, '')
+      .replace(/Date of expiry.*/is, '')
+      .trim();
     residence = residence.replace(/^[,\s:.-]+|[,\s:.-]+$/g, '');
-    if (residence.length > 5) {
+    if (residence.length > 5 && !/^\/?\s*Place\s+of/i.test(residence)) {
       result.place_of_residence = residence;
     }
   }
 
   // 6. Quê quán
-  const originMatch = cleanText.match(/(?:Quê quán|Place of origin)[\s:.]*([^\n]+)/i);
+  const originMatch = cleanText.match(
+    /(?:Quê\s*quán|Place\s*of\s*origin)(?:\s*\/\s*Place\s*of\s*origin)?[^\S\n]*[:.\-]*[^\S\n]*(?:\n[^\S\n]*)?([^\n]+)/i
+  );
   if (originMatch) {
-    let origin = originMatch[1].replace(/^[,\s:.-]+|[,\s:.-]+$/g, '').trim();
-    if (origin.length > 3) {
+    const origin = originMatch[1].replace(/^[,\s:.-]+|[,\s:.-]+$/g, '').trim();
+    if (origin.length > 3 && !/^\/?\s*Place\s+of/i.test(origin)) {
       result.place_of_origin = origin;
     }
   }

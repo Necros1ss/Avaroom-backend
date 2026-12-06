@@ -13,15 +13,20 @@ const {
   rejectAppointment,
   getLandlordProfile,
   updateLandlordProfile,
+  getPublicLandlordProfile,
   getLandlordStats,
 } = require('../controllers/landlord.controller');
+const { getLandlordReviews, replyToReview } = require('../controllers/review.controller');
+
+// Public landlord profile (for students)
+router.get('/public/:id', getPublicLandlordProfile);
 
 // eKYC endpoint - allows INACTIVE landlords to submit ID
 router.post(
   '/ekyc',
   ekycLimiter,
   authForEkyc,
-  upload.fields([
+  upload.ocr.fields([
     { name: 'front', maxCount: 1 },
     { name: 'frontImage', maxCount: 1 },
     { name: 'back', maxCount: 1 },
@@ -45,6 +50,10 @@ router.put('/profile', updateProfileValidation, validate, updateLandlordProfile)
 
 // Stats dashboard
 router.get('/stats', getLandlordStats);
+
+// Reviews management
+router.get('/reviews', getLandlordReviews);
+router.patch('/reviews/:id/reply', replyToReview);
 
 // Appointments management
 router.get('/appointments', getLandlordAppointments);

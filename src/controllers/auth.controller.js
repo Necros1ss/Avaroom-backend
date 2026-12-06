@@ -12,7 +12,7 @@ const { sendOtpMail } = require('../services/mail.service');
 // Giới hạn tối đa 5 lần nhập sai OTP 
 const OTP_MAX_ATTEMPTS = 5;
 
-const issueAndSendOtp = async (email, transaction = null) => {
+const issueAndSendOtp = async (email, transaction = null, purpose = 'RESET_PASSWORD') => {
   const otpCode = crypto.randomInt(100000, 1000000).toString();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
@@ -24,7 +24,7 @@ const issueAndSendOtp = async (email, transaction = null) => {
     { email, otp_code: otpCode, expires_at: expiresAt, is_used: false },
     { transaction }
   );
-  await sendOtpMail(email, otpCode);
+  await sendOtpMail(email, otpCode, purpose);
 };
 
 const issueTokens = async (user, deviceInfo, transaction = null) => {
@@ -103,7 +103,7 @@ const register = async (req, res, next) => {
       }
 
       // Chưa hoàn tất đăng ký: chỉ gửi lại OTP, không ghi đè mật khẩu hay vai trò khi chưa xác thực
-      await issueAndSendOtp(email, transaction);
+      await issueAndSendOtp(email, transaction, 'REGISTER');
       await transaction.commit();
 
       return res.status(200).json({
@@ -161,7 +161,7 @@ const register = async (req, res, next) => {
     }
 
     // Sinh và gửi mã OTP
-    await issueAndSendOtp(email, transaction);
+    await issueAndSendOtp(email, transaction, 'REGISTER');
 
     await transaction.commit();
 
@@ -174,7 +174,7 @@ const register = async (req, res, next) => {
       },
     });
   } catch (error) {
-    await transaction.rollback();
+    if (!transaction.finished) await transaction.rollback();
     next(error);
   }
 };
@@ -289,7 +289,7 @@ const refreshToken = async (req, res, next) => {
       data: tokens,
     });
   } catch (error) {
-    await transaction.rollback();
+    if (!transaction.finished) await transaction.rollback();
     next(error);
   }
 };
@@ -527,7 +527,7 @@ const verifyOtp = async (req, res, next) => {
       },
     });
   } catch (error) {
-    await transaction.rollback();
+    if (!transaction.finished) await transaction.rollback();
     next(error);
   }
 };

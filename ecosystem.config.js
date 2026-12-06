@@ -2,8 +2,7 @@ module.exports = {
   apps: [{
     name: 'avaroom',
     script: 'src/app.js',
-    instances: 2,
-    exec_mode: 'cluster',
+    instances: 1,
     autorestart: true,
     env: {
       NODE_ENV: 'production',

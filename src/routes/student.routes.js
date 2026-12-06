@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const { body, param, query } = require('express-validator');
 const { auth, authorize } = require('../middleware/auth.middleware');
+const { ekycLimiter } = require('../middleware/rateLimiter');
+const upload = require('../middleware/upload.middleware');
 const validate = require('../middleware/validate');
 const {
   getSavedRooms,
@@ -10,6 +12,8 @@ const {
   checkIsSaved,
   getPreferences,
   updatePreferences,
+  updateStudentProfile,
+  verifyStudentEkyc,
 } = require('../controllers/student.controller');
 const {
   getOccupiedSlots,
@@ -18,7 +22,16 @@ const {
   getMyAppointments,
   getAppointmentDetail,
   cancelAppointment,
+  rescheduleAppointment,
 } = require('../controllers/appointment.controller');
+const { createStudentReview } = require('../controllers/review.controller');
+const {
+  listActiveRoommatePosts,
+  getMyRoommatePostByRoom,
+  createRoommatePost,
+  updateRoommatePost,
+  updateRoommatePostStatus,
+} = require('../controllers/roommate.controller');
 
 const roomIdParam = [param('roomId').isInt({ min: 1 }).withMessage('roomId không hợp lệ')];
 const idParam = [param('id').isInt({ min: 1 }).withMessage('ID lịch hẹn không hợp lệ')];
@@ -72,8 +85,62 @@ const updatePreferencesValidation = [
   body('pets').optional().isBoolean().withMessage('pets phải là boolean'),
 ];
 
+const updateProfileValidation = [
+  body('full_name').optional().trim().notEmpty().withMessage('Họ và tên không được để trống'),
+  body('phone_number').optional({ nullable: true }).matches(/^(0|\+84)[0-9]{9,10}$/).withMessage('Số điện thoại không hợp lệ'),
+  body('avatar_url').optional({ nullable: true }).isURL().withMessage('avatar_url không hợp lệ'),
+];
+
+const createReviewValidation = [
+  body('room_id').isInt({ min: 1 }).withMessage('room_id không hợp lệ'),
+  body('rating').isInt({ min: 1, max: 5 }).withMessage('rating phải từ 1 đến 5'),
+  body('comment').optional().isString().isLength({ max: 2000 }).withMessage('comment tối đa 2000 ký tự'),
+];
+
+const rescheduleAppointmentValidation = [
+  ...idParam,
+  body('appointment_date').matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('Định dạng ngày hẹn không hợp lệ (YYYY-MM-DD)'),
+  body('start_time').matches(/^\d{1,2}:\d{2}(:\d{2})?$/).withMessage('start_time không hợp lệ (HH:mm)'),
+  body('end_time').optional({ nullable: true }).matches(/^\d{1,2}:\d{2}(:\d{2})?$/).withMessage('end_time không hợp lệ (HH:mm)'),
+];
+
 // Tất cả endpoints đều yêu cầu đăng nhập và có role STUDENT
 router.use(auth, authorize('STUDENT'));
+
+// Hồ sơ & Xác thực sinh viên
+router.put('/profile', updateProfileValidation, validate, updateStudentProfile);
+router.post(
+  '/ekyc',
+  ekycLimiter,
+  upload.ocr.fields([
+    { name: 'card', maxCount: 1 },
+    { name: 'frontImage', maxCount: 1 },
+    { name: 'image', maxCount: 1 },
+  ]),
+  verifyStudentEkyc
+);
+
+const createRoommatePostValidation = [
+  body('room_id').isInt({ min: 1 }).withMessage('room_id không hợp lệ'),
+  body('price_per_person').isFloat({ gt: 0 }).withMessage('Chi phí mỗi người phải > 0'),
+  body('needed_count').optional().isInt({ min: 1, max: 4 }).withMessage('Số bạn cần tìm từ 1 đến 4'),
+  body('gender_preference').optional().isIn(['MALE', 'FEMALE', 'ANY']).withMessage('gender_preference không hợp lệ'),
+];
+
+const updateRoommateStatusValidation = [
+  ...idParam,
+  body('status').isIn(['ACTIVE', 'CLOSED']).withMessage('status phải là ACTIVE hoặc CLOSED'),
+];
+
+// Đánh giá phòng trọ
+router.post('/reviews', createReviewValidation, validate, createStudentReview);
+
+// Tìm bạn ở ghép (Roommate posts)
+router.get('/roommate-posts', listActiveRoommatePosts);
+router.get('/roommate-posts/by-room/:roomId', roomIdParam, validate, getMyRoommatePostByRoom);
+router.post('/roommate-posts', createRoommatePostValidation, validate, createRoommatePost);
+router.put('/roommate-posts/:id', idParam, validate, updateRoommatePost);
+router.patch('/roommate-posts/:id/status', updateRoommateStatusValidation, validate, updateRoommatePostStatus);
 
 // Quản lý nhu cầu tìm phòng & ở ghép
 router.get('/preferences', getPreferences);
@@ -92,5 +159,6 @@ router.post('/appointments', createAppointmentValidation, validate, createAppoin
 router.get('/appointments', myAppointmentsValidation, validate, getMyAppointments);
 router.get('/appointments/:id', idParam, validate, getAppointmentDetail);
 router.patch('/appointments/:id/cancel', idParam, validate, cancelAppointment);
+router.patch('/appointments/:id/reschedule', rescheduleAppointmentValidation, validate, rescheduleAppointment);
 
 module.exports = router;

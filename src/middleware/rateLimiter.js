@@ -1,6 +1,5 @@
 const rateLimit = require('express-rate-limit');
 
-// Giới hạn cho Đăng nhập: Tối đa 5 lần thử sai / 15 phút trên mỗi IP
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
@@ -12,7 +11,6 @@ const loginLimiter = rateLimit({
   },
 });
 
-// Giới hạn cho Đăng ký: Tối đa 10 tài khoản / 1 giờ trên mỗi IP
 const registerLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
   max: 10,
@@ -24,7 +22,6 @@ const registerLimiter = rateLimit({
   },
 });
 
-// Giới hạn cho eKYC OCR: Tối đa 5 lần / 15 phút trên mỗi IP
 const ekycLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
@@ -36,7 +33,6 @@ const ekycLimiter = rateLimit({
   },
 });
 
-// Giới hạn cho Refresh Token: Tối đa 20 lần / 15 phút trên mỗi IP
 const refreshTokenLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,
@@ -48,11 +44,11 @@ const refreshTokenLimiter = rateLimit({
   },
 });
 
-// Giới hạn cho AI Recommendation: tối đa 20 lần / 15 phút trên mỗi tài khoản (tránh chặn nhầm Wi-Fi trường)
 const aiRecommendationLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,
   keyGenerator: (req) => String(req.userId || req.ip),
+  validate: { keyGeneratorIpFallback: false },
   standardHeaders: true,
   legacyHeaders: false,
   message: {

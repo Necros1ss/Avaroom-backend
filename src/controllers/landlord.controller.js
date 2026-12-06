@@ -1,5 +1,9 @@
-const { Appointment, Room, RoomImage, User, LandlordUser } = require('../models');
+const { Appointment, Room, RoomImage, User, LandlordUser, Review } = require('../models');
+const { Op } = require('sequelize');
 const { sequelize } = require('../config/database');
+const env = require('../config/env');
+const { formatRoomForApp } = require('./room.controller');
+const { createNotification } = require('../services/notification.service');
 
 const isPositiveInt = (val) => /^\d+$/.test(String(val)) && Number(val) > 0;
 const VALID_APPOINTMENT_STATUSES = ['PENDING', 'CONFIRMED', 'REJECTED', 'CANCELLED', 'COMPLETED'];
@@ -243,6 +247,14 @@ const confirmAppointment = async (req, res, next) => {
     appointment.status = 'CONFIRMED';
     await appointment.save();
 
+    createNotification({
+      userId: appointment.student_id,
+      title: 'Lịch hẹn đã được xác nhận',
+      body: `Chủ trọ đã xác nhận lịch xem phòng ngày ${appointment.appointment_date} lúc ${appointment.start_time}.`,
+      type: 'APPOINTMENT',
+      referenceId: appointment.id,
+    });
+
     return res.json({
       success: true,
       message: 'Xác nhận lịch hẹn thành công',
@@ -293,6 +305,14 @@ const rejectAppointment = async (req, res, next) => {
     appointment.status = 'REJECTED';
     appointment.rejection_reason = rejection_reason || 'Chủ trọ từ chối lịch hẹn';
     await appointment.save();
+
+    createNotification({
+      userId: appointment.student_id,
+      title: 'Lịch hẹn đã bị từ chối',
+      body: `Chủ trọ đã từ chối lịch xem phòng ngày ${appointment.appointment_date} lúc ${appointment.start_time}. Lý do: ${appointment.rejection_reason}`,
+      type: 'APPOINTMENT',
+      referenceId: appointment.id,
+    });
 
     return res.json({
       success: true,
@@ -396,7 +416,7 @@ const updateLandlordProfile = async (req, res, next) => {
       },
     });
   } catch (error) {
-    await transaction.rollback();
+    if (!transaction.finished) await transaction.rollback();
     if (error.name === 'SequelizeUniqueConstraintError') {
       return res.status(409).json({
         success: false,
@@ -409,27 +429,114 @@ const updateLandlordProfile = async (req, res, next) => {
 };
 
 /**
- * GET /api/landlord/stats
- * Thống kê tổng quan cho chủ trọ
+ * GET /api/landlord/public/:id
+ * Hồ sơ công khai của chủ trọ (cho sinh viên xem)
  */
-const getLandlordStats = async (req, res, next) => {
+const getPublicLandlordProfile = async (req, res, next) => {
   try {
-    const landlordId = req.user.id;
+    const landlordId = Number(req.params.id);
+    if (!Number.isInteger(landlordId) || landlordId <= 0) {
+      return res.status(400).json({ success: false, message: 'ID chủ trọ không hợp lệ' });
+    }
 
-    const [totalRooms, pendingAppointments, confirmedAppointments, completedAppointments] = await Promise.all([
-      Room.count({ where: { landlord_id: landlordId } }),
-      Appointment.count({ where: { landlord_id: landlordId, status: 'PENDING' } }),
-      Appointment.count({ where: { landlord_id: landlordId, status: 'CONFIRMED' } }),
-      Appointment.count({ where: { landlord_id: landlordId, status: 'COMPLETED' } }),
+    const landlord = await User.findOne({
+      where: { id: landlordId, role: 'LANDLORD' },
+      attributes: ['id', 'full_name', 'avatar_url', 'phone_number', 'status', 'created_at'],
+    });
+    if (!landlord) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy chủ trọ' });
+    }
+
+    const [profile, rooms, reviews] = await Promise.all([
+      LandlordUser.findOne({ where: { user_id: landlordId } }),
+      Room.findAll({
+        where: {
+          landlord_id: landlordId,
+          room_status: 'AVAILABLE',
+          approval_status: env.NODE_ENV === 'production'
+            ? 'APPROVED'
+            : { [Op.in]: ['APPROVED', 'PENDING'] },
+        },
+        include: [{ model: RoomImage, as: 'images', attributes: ['id', 'image_url', 'is_cover', 'display_order'] }],
+        order: [['created_at', 'DESC']],
+        limit: 20,
+      }),
+      Review.findAll({
+        include: [{ model: Room, as: 'room', where: { landlord_id: landlordId }, attributes: [], required: true }],
+        attributes: ['rating'],
+      }),
     ]);
+
+    const reviewCount = reviews.length;
+    const avgRating = reviewCount > 0
+      ? Math.round((reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / reviewCount) * 10) / 10
+      : 0;
 
     return res.json({
       success: true,
       data: {
+        id: Number(landlord.id),
+        full_name: landlord.full_name,
+        avatar_url: landlord.avatar_url || null,
+        phone_number: landlord.phone_number || null,
+        is_verified: Boolean(profile && profile.identity_card_number),
+        contact_address: profile ? profile.contact_address : null,
+        created_at: landlord.created_at,
+        total_rooms: rooms.length,
+        average_rating: avgRating,
+        review_count: reviewCount,
+        rooms: rooms.map((r) => formatRoomForApp(r)),
+      },
+    });
+  } catch (error) {
+    console.error('❌ [getPublicLandlordProfile Error]:', error);
+    next(error);
+  }
+};
+
+/**
+ * GET /api/landlord/stats
+ * Thống kê tổng quan cho chủ trọ (hỗ trợ ?period=week|month|quarter|year)
+ */
+const getLandlordStats = async (req, res, next) => {
+  try {
+    const landlordId = req.user.id;
+    const period = String(req.query.period || 'all').toLowerCase();
+    const daysMap = { week: 7, month: 30, quarter: 90, year: 365 };
+    const sinceDate = daysMap[period]
+      ? new Date(Date.now() - daysMap[period] * 24 * 60 * 60 * 1000)
+      : null;
+
+    const apptDateFilter = sinceDate ? { created_at: { [Op.gte]: sinceDate } } : {};
+
+    const [totalRooms, totalViews, pendingAppointments, confirmedAppointments, completedAppointments, reviews] = await Promise.all([
+      Room.count({ where: { landlord_id: landlordId } }),
+      Room.sum('view_count', { where: { landlord_id: landlordId } }),
+      Appointment.count({ where: { landlord_id: landlordId, status: 'PENDING', ...apptDateFilter } }),
+      Appointment.count({ where: { landlord_id: landlordId, status: 'CONFIRMED', ...apptDateFilter } }),
+      Appointment.count({ where: { landlord_id: landlordId, status: 'COMPLETED', ...apptDateFilter } }),
+      Review.findAll({
+        include: [{ model: Room, as: 'room', where: { landlord_id: landlordId }, attributes: [], required: true }],
+        attributes: ['rating'],
+      }),
+    ]);
+
+    const reviewCount = reviews.length;
+    const avgRating = reviewCount > 0
+      ? Math.round((reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / reviewCount) * 10) / 10
+      : 0;
+
+    return res.json({
+      success: true,
+      data: {
+        period,
         total_rooms: totalRooms,
+        total_views: Number(totalViews) || 0,
         pending_appointments: pendingAppointments,
         confirmed_appointments: confirmedAppointments,
         completed_appointments: completedAppointments,
+        average_rating: avgRating,
+        review_count: reviewCount,
       },
     });
   } catch (error) {
@@ -445,5 +552,6 @@ module.exports = {
   rejectAppointment,
   getLandlordProfile,
   updateLandlordProfile,
+  getPublicLandlordProfile,
   getLandlordStats,
 };

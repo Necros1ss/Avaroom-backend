@@ -8,9 +8,20 @@ if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
   throw new Error('FATAL: JWT_SECRET environment variable must be set in production');
 }
 
+const ocrApiKeys = Array.from(
+  new Set(
+    [process.env.OCR_SPACE_API_KEYS, process.env.OCR_SPACE_API_KEY]
+      .filter(Boolean)
+      .flatMap((v) => String(v).split(','))
+      .map((s) => s.trim())
+      .filter(Boolean)
+  )
+);
+
 module.exports = {
   PORT: parseInt(process.env.PORT, 10) || 3000,
   NODE_ENV: process.env.NODE_ENV || 'development',
+  CORS_ORIGIN: process.env.CORS_ORIGIN || '*',
 
   // Database PostgreSQL
   DB_HOST: process.env.DB_HOST || '127.0.0.1',
@@ -31,7 +42,9 @@ module.exports = {
   EMAIL_PASS: process.env.EMAIL_PASS || '',
   EMAIL_FROM: process.env.EMAIL_FROM || 'Avaroom Support <no-reply@avaroom.vn>',
 
-  OCR_SPACE_API_KEY: process.env.OCR_SPACE_API_KEY || '',
+  OCR_SPACE_API_KEY: ocrApiKeys[0] || '',
+  OCR_SPACE_API_KEYS: ocrApiKeys,
+  OCR_MAX_FILE_SIZE_KB: parseInt(process.env.OCR_MAX_FILE_SIZE_KB, 10) || 1024,
 
   // AI Recommendation (Gemini API)
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
