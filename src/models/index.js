@@ -13,6 +13,7 @@ const Message = require('./Message');
 const University = require('./University');
 const StudentPreference = require('./StudentPreference');
 const RoomView = require('./RoomView');
+const Notification = require('./Notification');
 
 // Room <-> User (Landlord)
 User.hasMany(Room, { as: 'rooms', foreignKey: 'landlord_id', onDelete: 'CASCADE' });
@@ -114,6 +115,10 @@ RoomView.belongsTo(Room, { as: 'room', foreignKey: 'room_id' });
 User.hasMany(RoomView, { as: 'roomViews', foreignKey: 'user_id', onDelete: 'SET NULL' });
 RoomView.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
 
+// User <-> Notification
+User.hasMany(Notification, { as: 'notifications', foreignKey: 'user_id', onDelete: 'CASCADE' });
+Notification.belongsTo(User, { as: 'user', foreignKey: 'user_id' });
+
 module.exports = {
   User,
   StudentUser,
@@ -130,4 +135,5 @@ module.exports = {
   University,
   StudentPreference,
   RoomView,
+  Notification,
 };
