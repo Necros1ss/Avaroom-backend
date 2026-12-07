@@ -1,3 +1,7 @@
+if (process.env.NODE_ENV === 'production') {
+  throw new Error('Do not run seed script in production');
+}
+
 const { sequelize } = require('./src/config/database');
 const User = require('./src/models/User');
 const LandlordUser = require('./src/models/LandlordUser');

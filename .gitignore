@@ -15,6 +15,21 @@ npm-debug.log*
 .idea/
 .vscode/
 .kilo/
+.agent/
+.gemini/
+.claude/
+.cursor/
+.impeccable/
+
+# Draft docs & local secrets
+docs/
+docx/
+*.docx
+FEATURES_AND_FLOWS.md
+local.properties
+google-services.json
+*.jks
+*.keystore
 
 # OS generated files
 .DS_Store
