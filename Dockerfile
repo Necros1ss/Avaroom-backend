@@ -4,11 +4,13 @@ WORKDIR /app
 
 # Cài đặt package trước để tận dụng Docker cache layer
 COPY package*.json ./
-RUN npm install --production
+RUN npm ci --omit=dev
 
-# Copy toàn bộ mã nguồn
+# Copy toàn bộ mã nguồn và phân quyền thư mục upload cho user node
 COPY . .
+RUN mkdir -p /app/uploads/rooms && chown -R node:node /app
 
+USER node
 EXPOSE 3000
 
 CMD ["node", "src/app.js"]

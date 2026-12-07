@@ -1,2 +1,14 @@
+CREATE TABLE IF NOT EXISTS password_reset_otps (
+  id BIGSERIAL PRIMARY KEY,
+  email VARCHAR(255) NOT NULL,
+  otp_code VARCHAR(6) NOT NULL,
+  reset_token VARCHAR(255),
+  expires_at TIMESTAMPTZ NOT NULL,
+  is_used BOOLEAN DEFAULT FALSE,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 ALTER TABLE password_reset_otps
   ADD COLUMN IF NOT EXISTS failed_attempts INTEGER NOT NULL DEFAULT 0;

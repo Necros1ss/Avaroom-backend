@@ -3,7 +3,19 @@ on:
   push:
     branches: [main]
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm test
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: 🔑 Deploy via SSH
@@ -16,11 +28,23 @@ jobs:
             set -euo pipefail
             cd ${{ secrets.VPS_PATH }}
             git pull origin main
-            docker compose up -d --build
-            docker compose exec -T backend node seed_universities.js
-            for f in migrations/*.sql; do
-              echo "▶ Running $f..."
-              docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$f"
+            docker compose up -d postgres
+            until docker compose exec -T postgres sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1; do
+              sleep 2
             done
+            docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());"'
+            for f in $(ls migrations/*.sql | sort); do
+              fname=$(basename "$f")
+              applied=$(docker compose exec -T postgres sh -c "psql -tAc \"SELECT 1 FROM schema_migrations WHERE filename = '$fname'\" -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\"")
+              if [ "$applied" != "1" ]; then
+                echo "▶ Running $fname..."
+                docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$f"
+                docker compose exec -T postgres sh -c "psql -v ON_ERROR_STOP=1 -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"INSERT INTO schema_migrations (filename) VALUES ('$fname') ON CONFLICT (filename) DO NOTHING;\""
+              else
+                echo "⏭️ Skipping already applied $fname"
+              fi
+            done
+            docker compose up -d --build backend
+            docker compose exec -T backend node seed_universities.js
             docker image prune -f
             echo "✅ Deploy, migration và seed thành công!"
