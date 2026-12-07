@@ -2,7 +2,7 @@ const { Appointment, Room, RoomImage, User, LandlordUser, Review } = require('..
 const { Op } = require('sequelize');
 const { sequelize } = require('../config/database');
 const env = require('../config/env');
-const { formatRoomForApp } = require('./room.controller');
+const { formatRoomForApp, resolveImageUrl } = require('./room.controller');
 const { createNotification } = require('../services/notification.service');
 
 const isPositiveInt = (val) => /^\d+$/.test(String(val)) && Number(val) > 0;
@@ -101,7 +101,7 @@ const getLandlordAppointments = async (req, res, next) => {
               title: plain.room.title,
               price: plain.room.price,
               address: `${plain.room.street_address}, ${plain.room.ward}, ${plain.room.district}, ${plain.room.province}`,
-              thumbnail_url: coverImg ? coverImg.image_url : null,
+              thumbnail_url: coverImg ? resolveImageUrl(coverImg.image_url) : null,
             }
           : null,
         student: plain.student
@@ -193,7 +193,7 @@ const getLandlordAppointmentDetail = async (req, res, next) => {
               title: plain.room.title,
               price: plain.room.price,
               address: `${plain.room.street_address}, ${plain.room.ward}, ${plain.room.district}, ${plain.room.province}`,
-              thumbnail_url: coverImg ? coverImg.image_url : null,
+              thumbnail_url: coverImg ? resolveImageUrl(coverImg.image_url) : null,
             }
           : null,
         student: plain.student

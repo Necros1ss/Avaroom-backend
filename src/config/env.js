@@ -22,6 +22,7 @@ module.exports = {
   PORT: parseInt(process.env.PORT, 10) || 3000,
   NODE_ENV: process.env.NODE_ENV || 'development',
   CORS_ORIGIN: process.env.CORS_ORIGIN || '*',
+  PUBLIC_BASE_URL: (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, ''),
 
   // Database PostgreSQL
   DB_HOST: process.env.DB_HOST || '127.0.0.1',

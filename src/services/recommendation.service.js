@@ -14,8 +14,28 @@ const {
 const { formatRoomForApp } = require('../controllers/room.controller');
 const { rerankRoomsWithAI } = require('./ai.service');
 
-// shortcut: in-memory cache per Node process; move to Redis if horizontally scaling > 1 instance
+// shortcut: bounded in-memory cache per Node process; move to Redis if horizontally scaling > 1 instance
+const MAX_CACHE_ENTRIES = 500;
 const recommendationCache = new Map();
+
+const setCachedRecommendation = (key, value) => {
+  if (recommendationCache.has(key)) {
+    recommendationCache.delete(key);
+  } else if (recommendationCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = recommendationCache.keys().next().value;
+    if (oldestKey !== undefined) recommendationCache.delete(oldestKey);
+  }
+  recommendationCache.set(key, value);
+};
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of recommendationCache.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      recommendationCache.delete(key);
+    }
+  }
+}, 5 * 60 * 1000).unref();
 
 const invalidateUserRecommendationCache = (userId) => {
   const prefix = `rec:${userId}:`;
@@ -403,7 +423,7 @@ async function getRecommendedRooms({ userId, mode = 'all', limit = 10, refresh =
     }));
   }
 
-  recommendationCache.set(cacheKey, {
+  setCachedRecommendation(cacheKey, {
     items: finalItems,
     ai_fallback: aiFallback,
     expiresAt: Date.now() + env.AI_CACHE_TTL_SEC * 1000,

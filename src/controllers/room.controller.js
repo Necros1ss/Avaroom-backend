@@ -6,6 +6,32 @@ const { Op, Sequelize } = require('sequelize');
 const { sequelize } = require('../config/database');
 const env = require('../config/env');
 
+const UPLOAD_ROOMS_DIR = path.join(__dirname, '..', '..', 'uploads', 'rooms');
+
+const resolveImageUrl = (url) => {
+  if (!url || typeof url !== 'string') return url || null;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/uploads/') && env.PUBLIC_BASE_URL) {
+    return `${env.PUBLIC_BASE_URL}${trimmed}`;
+  }
+  return trimmed;
+};
+
+const deleteLocalUploadFiles = async (urls) => {
+  if (!Array.isArray(urls) || urls.length === 0) return;
+  await Promise.all(
+    urls.map(async (rawUrl) => {
+      if (!rawUrl || typeof rawUrl !== 'string') return;
+      const idx = rawUrl.indexOf('/uploads/rooms/');
+      if (idx === -1) return;
+      const tail = rawUrl.slice(idx + '/uploads/rooms/'.length).split('?')[0];
+      const filename = path.basename(tail);
+      if (!filename || filename === '.' || filename === '..') return;
+      await fs.promises.unlink(path.join(UPLOAD_ROOMS_DIR, filename)).catch(() => {});
+    })
+  );
+};
+
 const AMENITY_RULES = [
   { key: 'has_wifi', label: 'WiFi', keywords: ['wifi', 'mạng'] },
   { key: 'has_ac', label: 'Điều hòa', keywords: ['điều hòa', 'máy lạnh', 'ac'] },
@@ -250,8 +276,8 @@ const formatRoomForApp = (room) => {
   // Lấy danh sách ảnh
   const images = Array.isArray(plain.images) ? plain.images : [];
   const coverImg = images.find(img => img.is_cover) || images[0];
-  const thumbnailUrl = coverImg ? coverImg.image_url : null;
-  const imageUrls = images.map(img => img.image_url);
+  const thumbnailUrl = coverImg ? resolveImageUrl(coverImg.image_url) : null;
+  const imageUrls = images.map(img => resolveImageUrl(img.image_url));
 
   // Ghép địa chỉ đầy đủ: số nhà + đường, phường/xã, quận/huyện, tỉnh/TP
   const addressParts = [plain.street_address, plain.ward, plain.district, plain.province].filter(Boolean);
@@ -273,6 +299,11 @@ const formatRoomForApp = (room) => {
     district: plain.district,
     city: plain.province,
     price: Math.round(Number(plain.price) || 0),
+    deposit: plain.deposit != null ? Math.round(Number(plain.deposit) || 0) : null,
+    electricity_cost: plain.electricity_cost != null ? Math.round(Number(plain.electricity_cost)) : null,
+    water_cost: plain.water_cost != null ? Math.round(Number(plain.water_cost)) : null,
+    internet_cost: plain.internet_cost != null ? Math.round(Number(plain.internet_cost)) : null,
+    parking_fee: plain.parking_fee != null ? Math.round(Number(plain.parking_fee)) : null,
     area: Number(plain.area_sqm) || 0,
     room_type: plain.room_type,
     max_occupants: plain.max_occupants || 2,
@@ -440,7 +471,7 @@ const getRoomsOnMap = async (req, res, next) => {
         city: plain.province,
         latitude: Number(plain.latitude) || 0,
         longitude: Number(plain.longitude) || 0,
-        thumbnail_url: cover ? cover.image_url : null,
+        thumbnail_url: cover ? resolveImageUrl(cover.image_url) : null,
       };
       if (plain.distance_km !== undefined && plain.distance_km !== null) {
         item.distance_km = Math.round(Number(plain.distance_km) * 100) / 100;
@@ -555,10 +586,7 @@ const uploadRoomImages = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Vui lòng chọn ít nhất 1 ảnh phòng' });
     }
 
-    const uploadDir = path.join(__dirname, '..', '..', 'uploads', 'rooms');
-    fs.mkdirSync(uploadDir, { recursive: true });
-
-    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    await fs.promises.mkdir(UPLOAD_ROOMS_DIR, { recursive: true });
     const urls = [];
 
     for (const file of files) {
@@ -570,8 +598,8 @@ const uploadRoomImages = async (req, res, next) => {
         });
       }
       const filename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
-      fs.writeFileSync(path.join(uploadDir, filename), file.buffer);
-      urls.push(`${baseUrl}/uploads/rooms/${filename}`);
+      await fs.promises.writeFile(path.join(UPLOAD_ROOMS_DIR, filename), file.buffer);
+      urls.push(`/uploads/rooms/${filename}`);
     }
 
     return res.status(201).json({
@@ -588,10 +616,18 @@ const uploadRoomImages = async (req, res, next) => {
 /**
  * POST /api/rooms (Chủ trọ đăng bài)
  */
+const parseOptionalFee = (val) => {
+  if (val === undefined || val === null || val === '') return null;
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : null;
+};
+
 const createRoom = async (req, res, next) => {
   try {
     const {
-      title, description, price, deposit, area_sqm, max_occupants,
+      title, description, price, deposit,
+      electricity_cost, water_cost, internet_cost, parking_fee,
+      area_sqm, max_occupants,
       province, district, ward, street_address, latitude, longitude,
       room_type, images, image_urls, amenity_ids,
     } = req.body;
@@ -604,7 +640,9 @@ const createRoom = async (req, res, next) => {
     }
 
     const rawImages = Array.isArray(images) ? images : (Array.isArray(image_urls) ? image_urls : []);
-    const validImages = rawImages.filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim())).slice(0, 10);
+    const validImages = rawImages
+      .filter((u) => typeof u === 'string' && /^(https?:\/\/|\/uploads\/)/i.test(u.trim()))
+      .slice(0, 10);
 
     const transaction = await sequelize.transaction();
     let newRoom;
@@ -615,6 +653,10 @@ const createRoom = async (req, res, next) => {
         description: description || '',
         price: Number(price),
         deposit: Number(deposit) || 0,
+        electricity_cost: parseOptionalFee(electricity_cost),
+        water_cost: parseOptionalFee(water_cost),
+        internet_cost: parseOptionalFee(internet_cost),
+        parking_fee: parseOptionalFee(parking_fee),
         area_sqm: Number(area_sqm) || 20,
         max_occupants: Number(max_occupants) || 2,
         province: province || 'TP. Hồ Chí Minh',
@@ -683,7 +725,9 @@ const updateRoom = async (req, res, next) => {
     }
 
     const fields = [
-      'title', 'description', 'price', 'deposit', 'area_sqm', 'max_occupants',
+      'title', 'description', 'price', 'deposit',
+      'electricity_cost', 'water_cost', 'internet_cost', 'parking_fee',
+      'area_sqm', 'max_occupants',
       'province', 'district', 'ward', 'street_address', 'latitude', 'longitude',
       'room_type', 'room_status',
     ];
@@ -694,19 +738,30 @@ const updateRoom = async (req, res, next) => {
 
     await room.save({ transaction });
 
+    let removedImageUrls = [];
     if (req.body.images !== undefined || req.body.image_urls !== undefined) {
       const rawImages = Array.isArray(req.body.images)
         ? req.body.images
         : (Array.isArray(req.body.image_urls) ? req.body.image_urls : []);
       const validImages = rawImages
-        .filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
+        .filter((u) => typeof u === 'string' && /^(https?:\/\/|\/uploads\/)/i.test(u.trim()))
+        .map((u) => u.trim())
         .slice(0, 10);
+
+      const existingImages = await RoomImage.findAll({
+        where: { room_id: room.id },
+        attributes: ['image_url'],
+        transaction,
+      });
+      removedImageUrls = existingImages
+        .map((img) => img.image_url)
+        .filter((url) => !validImages.includes(url));
 
       await RoomImage.destroy({ where: { room_id: room.id }, transaction });
       if (validImages.length > 0) {
         const imgRecords = validImages.map((url, idx) => ({
           room_id: room.id,
-          image_url: url.trim(),
+          image_url: url,
           is_cover: idx === 0,
           display_order: idx,
         }));
@@ -723,6 +778,7 @@ const updateRoom = async (req, res, next) => {
     }
 
     await transaction.commit();
+    await deleteLocalUploadFiles(removedImageUrls);
 
     return res.json({
       success: true,
@@ -752,7 +808,14 @@ const deleteRoom = async (req, res, next) => {
       });
     }
 
+    const existingImages = await RoomImage.findAll({
+      where: { room_id: room.id },
+      attributes: ['image_url'],
+    });
+    const imageUrlsToDelete = existingImages.map((img) => img.image_url);
+
     await room.destroy();
+    await deleteLocalUploadFiles(imageUrlsToDelete);
     return res.json({
       success: true,
       message: 'Xóa bài đăng phòng trọ thành công',
@@ -776,6 +839,13 @@ const getMyRooms = async (req, res, next) => {
           as: 'images',
           attributes: ['id', 'image_url', 'is_cover'],
         },
+        {
+          model: Amenity,
+          as: 'amenities',
+          attributes: ['id', 'name'],
+          through: { attributes: [] },
+          required: false,
+        },
       ],
       order: [['created_at', 'DESC']],
     });
@@ -792,6 +862,7 @@ const getMyRooms = async (req, res, next) => {
 };
 
 module.exports = {
+  resolveImageUrl,
   formatRoomForApp,
   buildRoomSearchQuery,
   getRooms,

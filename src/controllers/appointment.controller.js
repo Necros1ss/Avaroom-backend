@@ -2,6 +2,7 @@ const { Appointment, Room, RoomImage, User } = require('../models');
 const { Op } = require('sequelize');
 const { sequelize } = require('../config/database');
 const { createNotification } = require('../services/notification.service');
+const { resolveImageUrl } = require('./room.controller');
 
 /**
  * Chuẩn hóa chuỗi thời gian HH:mm sang dạng chuẩn HH:mm:ss
@@ -37,25 +38,66 @@ const calculateEndTime = (startTimeStr, durationMinutes = 60) => {
   return `${endH}:${endM}:${endS}`;
 };
 
-const parseAndValidateSlot = (appointment_date, start_time, end_time) => {
+const getVietnamNowParts = (now = new Date()) => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const hour = map.hour === '24' ? '00' : map.hour;
+  return {
+    date: `${map.year}-${map.month}-${map.day}`,
+    time: `${hour}:${map.minute}:${map.second}`,
+  };
+};
+
+const parseAndValidateSlot = (appointment_date, start_time, end_time, now = new Date()) => {
   if (!appointment_date || !start_time) {
     return { error: 'Vui lòng cung cấp đầy đủ: appointment_date (YYYY-MM-DD), start_time (HH:mm)' };
   }
 
-  const reqDate = new Date(`${appointment_date}T00:00:00`);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
-  if (isNaN(reqDate.getTime())) {
+  const dateStr = String(appointment_date).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
     return { error: 'Định dạng ngày hẹn không hợp lệ (YYYY-MM-DD)' };
   }
-
-  if (reqDate < today) {
-    return { error: 'Không thể đặt lịch xem phòng vào ngày trong quá khứ' };
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const checkDate = new Date(Date.UTC(y, m - 1, d));
+  if (
+    checkDate.getUTCFullYear() !== y ||
+    checkDate.getUTCMonth() + 1 !== m ||
+    checkDate.getUTCDate() !== d
+  ) {
+    return { error: 'Ngày hẹn không hợp lệ' };
   }
 
   const reqStartTime = normalizeTime(start_time);
   const reqEndTime = end_time ? normalizeTime(end_time) : calculateEndTime(start_time, 60);
+
+  const isValidTime = (t) => {
+    const match = /^(\d{2}):(\d{2}):(\d{2})$/.exec(t || '');
+    if (!match) return false;
+    const hh = Number(match[1]);
+    const mm = Number(match[2]);
+    const ss = Number(match[3]);
+    return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59;
+  };
+  if (!isValidTime(reqStartTime) || !isValidTime(reqEndTime)) {
+    return { error: 'Khung giờ hẹn không hợp lệ (HH:mm)' };
+  }
+
+  const vnNow = getVietnamNowParts(now);
+  if (dateStr < vnNow.date) {
+    return { error: 'Không thể đặt lịch xem phòng vào ngày trong quá khứ' };
+  }
+  if (dateStr === vnNow.date && reqStartTime <= vnNow.time) {
+    return { error: 'Không thể đặt khung giờ đã qua trong ngày hôm nay' };
+  }
 
   if (reqEndTime <= reqStartTime) {
     return { error: 'Thời gian kết thúc phải sau thời gian bắt đầu' };
@@ -315,7 +357,7 @@ const getMyAppointments = async (req, res, next) => {
               price: plain.room.price,
               room_status: plain.room.room_status,
               address: `${plain.room.street_address}, ${plain.room.ward}, ${plain.room.district}, ${plain.room.province}`,
-              thumbnail_url: coverImg ? coverImg.image_url : null,
+              thumbnail_url: coverImg ? resolveImageUrl(coverImg.image_url) : null,
             }
           : null,
         landlord: plain.landlord,
@@ -396,7 +438,7 @@ const getAppointmentDetail = async (req, res, next) => {
               price: plain.room.price,
               room_status: plain.room.room_status,
               address: `${plain.room.street_address}, ${plain.room.ward}, ${plain.room.district}, ${plain.room.province}`,
-              thumbnail_url: coverImg ? coverImg.image_url : null,
+              thumbnail_url: coverImg ? resolveImageUrl(coverImg.image_url) : null,
             }
           : null,
         landlord: plain.landlord,
@@ -604,4 +646,5 @@ module.exports = {
   getAppointmentDetail,
   cancelAppointment,
   rescheduleAppointment,
+  parseAndValidateSlot,
 };
