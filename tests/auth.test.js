@@ -5,7 +5,9 @@ const { sequelize } = require('../src/config/database');
 const User = require('../src/models/User');
 const RefreshToken = require('../src/models/RefreshToken');
 const PasswordResetOtp = require('../src/models/PasswordResetOTP');
-const { verifyOtp } = require('../src/controllers/auth.controller');
+const DeviceToken = require('../src/models/DeviceToken');
+const Room = require('../src/models/Room');
+const { verifyOtp, login, deleteAccount } = require('../src/controllers/auth.controller');
 
 const createMockRes = () => {
   const res = {
@@ -122,5 +124,112 @@ test('verifyOtp: activates INACTIVE student, marks OTP used, and issues tokens i
     PasswordResetOtp.findOne = orig.otpFindOne;
     User.findOne = orig.userFindOne;
     RefreshToken.create = orig.rtCreate;
+  }
+});
+
+test('login: allows INACTIVE landlord with verified OTP (returns requires_ekyc: true) and rejects unverified INACTIVE', async () => {
+  const orig = {
+    userFindOne: User.findOne,
+    rtFindOne: RefreshToken.findOne,
+    rtCreate: RefreshToken.create,
+  };
+
+  try {
+    const baseUser = {
+      id: 42,
+      email: 'landlord@test.vn',
+      role: 'LANDLORD',
+      status: 'INACTIVE',
+      async comparePassword(pw) { return pw === 'secret123'; },
+      generateAccessToken() { return 'jwt-ekyc'; },
+      toJSON() { return { id: this.id, email: this.email, role: this.role, status: this.status }; },
+    };
+
+    User.findOne = async () => baseUser;
+    RefreshToken.create = async () => ({});
+
+    // Case 1: OTP not verified yet (no RefreshToken record) -> 403
+    RefreshToken.findOne = async () => null;
+    const resUnverified = createMockRes();
+    await login({ body: { email: 'landlord@test.vn', password: 'secret123' }, headers: {} }, resUnverified, (err) => { throw err; });
+    assert.equal(resUnverified.statusCode, 403);
+
+    // Case 2: OTP verified (RefreshToken exists) -> 200 with requires_ekyc: true
+    RefreshToken.findOne = async () => ({ id: 1 });
+    const resVerified = createMockRes();
+    await login({ body: { email: 'landlord@test.vn', password: 'secret123' }, headers: { 'user-agent': 'Android' } }, resVerified, (err) => { throw err; });
+    assert.equal(resVerified.statusCode, 200);
+    assert.equal(resVerified.body.data.requires_ekyc, true);
+    assert.equal(resVerified.body.data.tokens.access_token, 'jwt-ekyc');
+  } finally {
+    User.findOne = orig.userFindOne;
+    RefreshToken.findOne = orig.rtFindOne;
+    RefreshToken.create = orig.rtCreate;
+  }
+});
+
+test('deleteAccount: anonymizes user, revokes refresh tokens, deletes device tokens, and hides landlord rooms', async () => {
+  const orig = {
+    tx: sequelize.transaction,
+    userFindByPk: User.findByPk,
+    rtUpdate: RefreshToken.update,
+    dtDestroy: DeviceToken.destroy,
+    roomUpdate: Room.update,
+  };
+
+  let committed = 0;
+  let tokensRevoked = false;
+  let deviceTokensDeleted = false;
+  let roomsHidden = false;
+
+  const userRow = {
+    id: 55,
+    email: 'owner@test.vn',
+    phone_number: '0901234567',
+    full_name: 'Chu Tro',
+    avatar_url: 'https://cdn.example/a.jpg',
+    role: 'LANDLORD',
+    status: 'ACTIVE',
+    async save() {},
+  };
+
+  try {
+    sequelize.transaction = async () => ({
+      finished: false,
+      commit: async () => { committed += 1; this.finished = true; },
+      rollback: async () => { this.finished = true; },
+    });
+    User.findByPk = async () => userRow;
+    RefreshToken.update = async (patch) => {
+      if (patch.is_revoked === true) tokensRevoked = true;
+      return [1];
+    };
+    DeviceToken.destroy = async () => {
+      deviceTokensDeleted = true;
+      return 1;
+    };
+    Room.update = async (patch) => {
+      if (patch.room_status === 'HIDDEN') roomsHidden = true;
+      return [2];
+    };
+
+    const res = createMockRes();
+    await deleteAccount({ userId: 55 }, res, (err) => { throw err; });
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(committed, 1);
+    assert.equal(userRow.status, 'DELETED');
+    assert.match(userRow.email, /^deleted_55_\d+@deleted\.avaroom\.local$/);
+    assert.equal(userRow.phone_number, null);
+    assert.equal(userRow.avatar_url, null);
+    assert.equal(tokensRevoked, true);
+    assert.equal(deviceTokensDeleted, true);
+    assert.equal(roomsHidden, true);
+  } finally {
+    sequelize.transaction = orig.tx;
+    User.findByPk = orig.userFindByPk;
+    RefreshToken.update = orig.rtUpdate;
+    DeviceToken.destroy = orig.dtDestroy;
+    Room.update = orig.roomUpdate;
   }
 });

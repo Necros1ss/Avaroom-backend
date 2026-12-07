@@ -6,6 +6,7 @@ const {
   refreshToken,
   logout,
   getMe,
+  deleteAccount,
   registerValidation,
   loginValidation,
   emailValidation,
@@ -13,6 +14,7 @@ const {
   resetPasswordValidation,
   changePasswordValidation,
   forgotPassword,
+  resendOtp,
   verifyOtp,
   resetPassword,
   changePassword,
@@ -28,11 +30,13 @@ router.post('/refresh-token', refreshTokenLimiter, refreshToken);
 
 // Protected endpoints (yêu cầu JWT)
 router.get('/me', auth, getMe);
+router.delete('/me', auth, deleteAccount);
 router.post('/logout', auth, logout);
 router.put('/change-password', auth, changePasswordValidation, validate, changePassword);
 router.patch('/change-password', auth, changePasswordValidation, validate, changePassword);
 
 router.post('/forgot-password', loginLimiter, emailValidation, forgotPassword);
+router.post('/resend-otp', loginLimiter, emailValidation, validate, resendOtp);
 router.post('/verify-otp', loginLimiter, verifyOtpValidation, validate, verifyOtp);
 router.post('/reset-password', loginLimiter, resetPasswordValidation, validate, resetPassword);
 

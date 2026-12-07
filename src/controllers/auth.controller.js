@@ -7,6 +7,9 @@ const { sequelize } = require('../config/database');
 const StudentUser = require('../models/StudentUser');
 const LandlordUser = require('../models/LandlordUser');
 const PasswordResetOtp = require('../models/PasswordResetOTP');
+const DeviceToken = require('../models/DeviceToken');
+const Room = require('../models/Room');
+const RoommatePost = require('../models/RoommatePost');
 const { sendOtpMail } = require('../services/mail.service');
 
 // Giới hạn tối đa 5 lần nhập sai OTP 
@@ -204,7 +207,7 @@ const login = async (req, res, next) => {
       });
     }
 
-    if (user.status !== 'ACTIVE') {
+    if (user.status === 'SUSPENDED' || user.status === 'DELETED') {
       return res.status(403).json({
         success: false,
         message: 'Tài khoản của bạn hiện đang bị khóa hoặc ngưng hoạt động',
@@ -219,15 +222,32 @@ const login = async (req, res, next) => {
       });
     }
 
+    let requiresEkyc = false;
+    if (user.status !== 'ACTIVE') {
+      const canResumeLandlordEkyc =
+        user.status === 'INACTIVE' &&
+        user.role === 'LANDLORD' &&
+        Boolean(await RefreshToken.findOne({ where: { user_id: user.id }, attributes: ['id'] }));
+
+      if (!canResumeLandlordEkyc) {
+        return res.status(403).json({
+          success: false,
+          message: 'Tài khoản chưa được kích hoạt. Vui lòng xác thực OTP trước khi đăng nhập.',
+        });
+      }
+      requiresEkyc = true;
+    }
+
     // Sinh access token & refresh token
     const tokens = await issueTokens(user, req.headers['user-agent']);
 
     res.json({
       success: true,
-      message: 'Đăng nhập thành công',
+      message: requiresEkyc ? 'Vui lòng hoàn tất xác thực CCCD (eKYC)' : 'Đăng nhập thành công',
       data: {
         user,
         tokens,
+        requires_ekyc: requiresEkyc,
       },
     });
   } catch (error) {
@@ -317,6 +337,62 @@ const logout = async (req, res, next) => {
 };
 
 /**
+ * Xóa (ẩn danh hóa) tài khoản hiện tại theo quy định Google Play
+ * DELETE /api/auth/me
+ */
+const deleteAccount = async (req, res, next) => {
+  const transaction = await sequelize.transaction();
+  try {
+    const user = await User.findByPk(req.userId, { transaction });
+    if (!user || user.status === 'DELETED') {
+      await transaction.rollback();
+      return res.status(404).json({
+        success: false,
+        message: 'Tài khoản không tồn tại hoặc đã bị xóa',
+      });
+    }
+
+    user.email = `deleted_${user.id}_${Date.now()}@deleted.avaroom.local`;
+    user.phone_number = null;
+    user.full_name = 'Người dùng đã xóa';
+    user.avatar_url = null;
+    user.status = 'DELETED';
+    await user.save({ transaction });
+
+    await RefreshToken.update(
+      { is_revoked: true },
+      { where: { user_id: user.id }, transaction }
+    );
+    await DeviceToken.destroy({
+      where: { user_id: user.id },
+      transaction,
+    });
+
+    if (user.role === 'LANDLORD') {
+      await Room.update(
+        { room_status: 'HIDDEN' },
+        { where: { landlord_id: user.id }, transaction }
+      );
+    }
+    if (user.role === 'STUDENT') {
+      await RoommatePost.update(
+        { status: 'CLOSED' },
+        { where: { author_id: user.id }, transaction }
+      );
+    }
+
+    await transaction.commit();
+    return res.json({
+      success: true,
+      message: 'Tài khoản của bạn đã được xóa thành công',
+    });
+  } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
+    next(error);
+  }
+};
+
+/**
  * Lấy thông tin cá nhân của phiên đăng nhập hiện tại
  * GET /api/auth/me
  */
@@ -327,7 +403,7 @@ const getMe = async (req, res, next) => {
         {
           model: StudentUser,
           as: 'studentProfile',
-          attributes: ['id', 'university_id', 'academic_year', 'is_edu_verified'],
+          attributes: ['id', 'student_code', 'university_id', 'academic_year', 'is_edu_verified'],
           required: false,
         },
         {
@@ -421,6 +497,34 @@ const forgotPassword = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Mã xác thực OTP đã được gửi đến email của bạn',
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const resendOtp = async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg,
+      });
+    }
+    const { email, purpose } = req.body;
+    const user = await User.findOne({ where: { email } });
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Email này chưa được đăng ký tài khoản' });
+    }
+    if (user.status === 'SUSPENDED' || user.status === 'DELETED') {
+      return res.status(403).json({ success: false, message: 'Tài khoản đã bị khóa' });
+    }
+    const resolvedPurpose = purpose === 'REGISTER' || user.status === 'INACTIVE' ? 'REGISTER' : 'RESET_PASSWORD';
+    await issueAndSendOtp(email, null, resolvedPurpose);
+    res.json({
+      success: true,
+      message: 'Mã xác thực OTP mới đã được gửi đến email của bạn',
     });
   } catch (error) {
     next(error);
@@ -616,6 +720,7 @@ module.exports = {
   refreshToken,
   logout,
   getMe,
+  deleteAccount,
   registerValidation,
   loginValidation,
   emailValidation,
@@ -623,6 +728,7 @@ module.exports = {
   resetPasswordValidation,
   changePasswordValidation,
   forgotPassword,
+  resendOtp,
   verifyOtp,
   resetPassword,
   changePassword,
