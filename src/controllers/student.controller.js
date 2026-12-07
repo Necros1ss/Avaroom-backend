@@ -400,10 +400,23 @@ const parseStudentCardText = (rawText) => {
     /(?:Họ\s*và\s*tên|Họ\s*tên|Ho\s*va\s*ten|Ho\s*ten|Full\s*name)(?:\s*\/\s*Full\s*name)?[^\S\n]*[:.]*[^\S\n]*(?:\n[^\S\n]*)?([^\n]{3,50})/i
   );
   const rawName = nameMatch ? nameMatch[1].replace(/^[,\s:.-]+|[,\s:.-]+$/g, '').trim() : null;
-  const fullName = rawName && !/^\/?\s*Full\s*name/i.test(rawName) ? rawName : null;
+  let fullName = rawName && !/^\/?\s*Full\s*name/i.test(rawName) ? rawName : null;
+
+  if (!fullName && hasStudentCardContext) {
+    const afterCardHeader = clean.match(/(?:THẺ\s*SINH\s*VIÊN|THE\s*SINH\s*VIEN|STUDENT\s*(?:ID|CARD))[^\n]*\n([\s\S]{0,200})/i);
+    const searchLines = (afterCardHeader ? afterCardHeader[1] : clean)
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const candidateName = searchLines.find((line) =>
+      /^(?=.*\s)[A-ZÀ-ỸĐ][A-ZÀ-ỸĐ\s]{4,45}$/.test(line) &&
+      !/(ĐẠI\s*HỌC|DAI\s*HOC|TRƯỜNG|TRUONG|HỌC\s*VIỆN|HOC\s*VIEN|CAO\s*ĐẲNG|CAO\s*DANG|UNIVERSITY|COLLEGE|SINH\s*VIÊN|SINH\s*VIEN|STUDENT|CỘNG\s*HÒA|VIỆT\s*NAM)/i.test(line)
+    );
+    if (candidateName) fullName = candidateName;
+  }
 
   const uniMatch = clean.match(/((?:Đại\s*học|Dai\s*hoc|Trường\s*ĐH|Truong\s*DH|University|Học\s*viện|Hoc\s*vien|Cao\s*đẳng|Cao\s*dang)[^\n]{2,60})/i);
-  const yearMatch = clean.match(/\b(?:Khóa|Khoa|Niên\s*khóa|Nien\s*khoa|Course)[^\S\n]*[:.][ \t]*(?=[0-9A-Za-z \t-]*\d)([0-9A-Za-z \t-]{2,15})/i)
+  const yearMatch = clean.match(/\b(?:Khóa|Khoa|Niên\s*khóa|Nien\s*khoa|Course)[^\S\n]*[:.\s]+(?=[0-9A-Za-z \t-]*\d)([0-9A-Za-z \t-]{2,15})/i)
     || clean.match(/\b(20\d{2}[ \t]*-[ \t]*20\d{2})\b/);
 
   return {

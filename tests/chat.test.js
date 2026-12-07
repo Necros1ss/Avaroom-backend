@@ -180,3 +180,53 @@ test('createOrGetConversation: rejects self-chat across BIGINT string/number and
   assert.equal(selfRes.statusCode, 400);
   assert.match(selfRes.jsonBody.message, /chính tài khoản/);
 });
+
+test('createOrGetConversation: allows STUDENT-to-STUDENT chat and matches existing reverse pair', async () => {
+  const origFindUser = User.findByPk;
+  const origFindConv = Conversation.findOne;
+  const origCountMsg = Message.count;
+  const origFindMsg = Message.findOne;
+  let capturedWhere = null;
+
+  try {
+    User.findByPk = async (id) => ({
+      id: String(id),
+      full_name: 'Bạn cùng phòng',
+      role: 'STUDENT',
+      status: 'ACTIVE',
+    });
+    Conversation.findOne = async ({ where }) => {
+      capturedWhere = where;
+      return {
+        id: '77',
+        student_id: '8',
+        landlord_id: '5',
+        room_id: null,
+        student: { id: '8', full_name: 'Bạn cùng phòng', role: 'STUDENT' },
+        landlord: { id: '5', full_name: 'Người tìm', role: 'STUDENT' },
+        room: null,
+      };
+    };
+    Message.count = async () => 0;
+    Message.findOne = async () => null;
+
+    let statusCode = 0;
+    let jsonBody = null;
+    await createOrGetConversation(
+      { userId: '5', user: { role: 'STUDENT' }, body: { recipient_id: 8 } },
+      { status(code) { statusCode = code; return this; }, json(p) { jsonBody = p; return this; } },
+      (err) => { throw err; }
+    );
+
+    assert.equal(statusCode, 200);
+    assert.equal(jsonBody.success, true);
+    assert.equal(jsonBody.data.partner.id, '8');
+    const orSymbol = Object.getOwnPropertySymbols(capturedWhere)[0];
+    assert.equal(capturedWhere[orSymbol].length, 2);
+  } finally {
+    User.findByPk = origFindUser;
+    Conversation.findOne = origFindConv;
+    Message.count = origCountMsg;
+    Message.findOne = origFindMsg;
+  }
+});

@@ -2,6 +2,7 @@ const { Op } = require('sequelize');
 const { sequelize } = require('../config/database');
 const { Conversation, Message } = require('../models');
 const { isUserOnline, emitDeliveredReceipt } = require('../socket/deliveryHelper');
+const { createNotification } = require('./notification.service');
 
 const isPositiveInt = (val) => /^\d+$/.test(String(val)) && Number(val) > 0;
 
@@ -115,6 +116,17 @@ const sendChatMessage = async ({ io, conversationId, senderId, content }) => {
     if (delivered) {
       emitDeliveredReceipt(io, conversation.id, recipientId, senderId);
     }
+  }
+
+  if (!delivered) {
+    createNotification({
+      userId: recipientId,
+      title: 'Tin nhắn mới',
+      body: trimmedContent.slice(0, 120),
+      type: 'CHAT_MESSAGE',
+      referenceId: conversation.id,
+      referenceType: 'CONVERSATION',
+    });
   }
 
   return { ok: true, data: messagePayload };

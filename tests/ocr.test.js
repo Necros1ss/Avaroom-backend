@@ -76,6 +76,19 @@ Khoa: 2022 - 2026`;
   assert.equal(parsedUnaccented.full_name, 'TRAN MINH KHOA');
   assert.equal(parsedUnaccented.university, 'DAI HOC BACH KHOA TP.HCM');
   assert.equal(parsedUnaccented.academic_year, '2022 - 2026');
+
+  const uitCard = `ĐẠI HỌC QUỐC GIA THÀNH PHỐ HỒ CHÍ MINH
+TRƯỜNG ĐẠI HỌC CÔNG NGHỆ THÔNG TIN
+THẺ SINH VIÊN
+NGUYỄN VĂN A
+Khóa 2021
+Khoa Công nghệ thông tin
+21210123
+1500021210123`;
+  const parsedUit = parseStudentCardText(uitCard);
+  assert.equal(parsedUit.student_code, '21210123');
+  assert.equal(parsedUit.full_name, 'NGUYỄN VĂN A');
+  assert.equal(parsedUit.academic_year, '2021');
 });
 
 test('extractTextFromBuffer: throws 413 when buffer exceeds OCR_MAX_FILE_SIZE_KB', async () => {
