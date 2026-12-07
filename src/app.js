@@ -6,7 +6,7 @@ const helmet = require('helmet');
 const morgan = require('morgan');
 
 const env = require('./config/env');
-const { connectDB } = require('./config/database');
+const { connectDB, sequelize } = require('./config/database');
 const { errorHandler, notFound } = require('./middleware/errorHandler');
 const initSocket = require('./socket');
 
@@ -19,6 +19,7 @@ const studentRoutes = require('./routes/student.routes');
 const recommendationRoutes = require('./routes/recommendation.routes');
 const universityRoutes = require('./routes/university.routes');
 const notificationRoutes = require('./routes/notification.routes');
+const reportRoutes = require('./routes/report.routes');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -67,6 +68,7 @@ app.use('/api/student', studentRoutes);
 app.use('/api/recommendations', recommendationRoutes);
 app.use('/api/universities', universityRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/reports', reportRoutes);
 
 // Error handlers
 app.use(notFound);
@@ -96,6 +98,24 @@ const startServer = async () => {
 };
 
 startServer();
+
+const gracefulShutdown = (signal) => {
+  console.log(`\n🛑 Nhận tín hiệu ${signal}, đang đóng server...`);
+  const forceTimer = setTimeout(() => process.exit(1), 10000);
+  forceTimer.unref();
+
+  io.close(() => {
+    server.close(async () => {
+      try {
+        await sequelize.close();
+      } catch (_) {}
+      process.exit(0);
+    });
+  });
+};
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 app.server = server;
 app.io = io;

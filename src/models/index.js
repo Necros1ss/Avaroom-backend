@@ -17,6 +17,7 @@ const Review = require('./Review');
 const Notification = require('./Notification');
 const DeviceToken = require('./DeviceToken');
 const RoommatePost = require('./RoommatePost');
+const Report = require('./Report');
 
 // Room <-> User (Landlord)
 User.hasMany(Room, { as: 'rooms', foreignKey: 'landlord_id', onDelete: 'CASCADE' });
@@ -136,6 +137,14 @@ RoommatePost.belongsTo(User, { as: 'author', foreignKey: 'author_id' });
 Room.hasMany(RoommatePost, { as: 'roommatePosts', foreignKey: 'room_id', onDelete: 'SET NULL' });
 RoommatePost.belongsTo(Room, { as: 'room', foreignKey: 'room_id' });
 
+// Report <-> User & Room
+User.hasMany(Report, { as: 'submittedReports', foreignKey: 'reporter_id', onDelete: 'CASCADE' });
+Report.belongsTo(User, { as: 'reporter', foreignKey: 'reporter_id' });
+Room.hasMany(Report, { as: 'reports', foreignKey: 'reported_room_id', onDelete: 'SET NULL' });
+Report.belongsTo(Room, { as: 'reportedRoom', foreignKey: 'reported_room_id' });
+User.hasMany(Report, { as: 'receivedReports', foreignKey: 'reported_user_id', onDelete: 'SET NULL' });
+Report.belongsTo(User, { as: 'reportedUser', foreignKey: 'reported_user_id' });
+
 module.exports = {
   User,
   StudentUser,
@@ -156,4 +165,5 @@ module.exports = {
   Notification,
   DeviceToken,
   RoommatePost,
+  Report,
 };

@@ -3,12 +3,17 @@ const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
 
 const { sequelize } = require('../src/config/database');
-const { Room, Appointment, Notification, Review, StudentUser } = require('../src/models');
-const { createAppointment, rescheduleAppointment } = require('../src/controllers/appointment.controller');
+const { Room, Appointment, Notification, Review, StudentUser, Report } = require('../src/models');
+const { createAppointment, rescheduleAppointment, parseAndValidateSlot } = require('../src/controllers/appointment.controller');
+const { uploadRoomImages, formatRoomForApp } = require('../src/controllers/room.controller');
+const env = require('../src/config/env');
+const fs = require('node:fs');
+const path = require('node:path');
 const { rejectAppointment } = require('../src/controllers/landlord.controller');
 const { verifyStudentEkyc } = require('../src/controllers/student.controller');
 const { markAsRead } = require('../src/controllers/notification.controller');
 const { replyToReview } = require('../src/controllers/review.controller');
+const { createReport } = require('../src/controllers/report.controller');
 const upload = require('../src/middleware/upload.middleware');
 
 const createMockRes = () => ({
@@ -228,4 +233,94 @@ test('upload middleware: rejects image/svg+xml MIME type', async () => {
   assert.ok(err instanceof Error);
   assert.equal(err.statusCode, 400);
   assert.match(err.message, /jpg, jpeg, png, webp/);
+});
+
+test('parseAndValidateSlot: uses Asia/Ho_Chi_Minh timezone and rejects past time today', () => {
+  // 2026-12-07T01:00:00Z == 2026-12-07 08:00:00 VN (UTC+7)
+  const fakeNow = new Date('2026-12-07T01:00:00.000Z');
+  const pastSameDay = parseAndValidateSlot('2026-12-07', '07:30', '08:30', fakeNow);
+  assert.match(pastSameDay.error || '', /đã qua/);
+
+  const validSameDay = parseAndValidateSlot('2026-12-07', '09:00', '10:00', fakeNow);
+  assert.equal(validSameDay.error, undefined);
+  assert.equal(validSameDay.reqStartTime, '09:00:00');
+});
+
+test('uploadRoomImages returns relative /uploads/rooms paths and formatRoomForApp prefixes PUBLIC_BASE_URL', async () => {
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const req = { files: [{ buffer: pngHeader }] };
+  const res = createMockRes();
+  await uploadRoomImages(req, res, (err) => { throw err; });
+
+  assert.equal(res.statusCode, 201);
+  const url = res.body?.data?.urls?.[0];
+  assert.match(url || '', /^\/uploads\/rooms\/.*\.png$/);
+
+  const origBase = env.PUBLIC_BASE_URL;
+  try {
+    env.PUBLIC_BASE_URL = 'https://api.avaroom.vn';
+    const formatted = formatRoomForApp({
+      id: 1,
+      landlord_id: 2,
+      title: 'Test',
+      price: 2000000,
+      district: 'Hai Ba Trung',
+      street_address: '10 Ta Quang Buu',
+      images: [{ image_url: url, is_cover: true }],
+    });
+    assert.equal(formatted.thumbnail_url, `https://api.avaroom.vn${url}`);
+  } finally {
+    env.PUBLIC_BASE_URL = origBase;
+    if (url) {
+      const uploadedPath = path.join(__dirname, '..', 'uploads', 'rooms', path.basename(url));
+      await fs.promises.unlink(uploadedPath).catch(() => {});
+    }
+  }
+});
+
+test('createReport: validates reason/target and creates report on valid room', async () => {
+  const orig = {
+    roomFindByPk: Room.findByPk,
+    reportCreate: Report.create,
+  };
+
+  try {
+    const missingTarget = createMockRes();
+    await createReport({ userId: 10, body: { reason: 'FAKE_POST', description: 'Phong ao khong co that' } }, missingTarget, (e) => { throw e; });
+    assert.equal(missingTarget.statusCode, 400);
+
+    const badReason = createMockRes();
+    await createReport({ userId: 10, body: { reported_room_id: 5, reason: 'INVALID', description: 'Mo ta dai hon 5 ky tu' } }, badReason, (e) => { throw e; });
+    assert.equal(badReason.statusCode, 400);
+
+    Room.findByPk = async () => ({ id: 5, landlord_id: 22 });
+    let capturedPayload = null;
+    Report.create = async (payload) => {
+      capturedPayload = payload;
+      return { id: 90, status: 'PENDING', reason: payload.reason, created_at: new Date('2026-12-07T00:00:00Z') };
+    };
+
+    const okRes = createMockRes();
+    await createReport({
+      userId: 10,
+      body: { reported_room_id: 5, reason: 'SCAM_DEPOSIT', description: 'Yeu cau chuyen coc truoc khi xem' },
+    }, okRes, (e) => { throw e; });
+
+    assert.equal(okRes.statusCode, 201);
+    assert.equal(capturedPayload.reporter_id, 10);
+    assert.equal(capturedPayload.reported_room_id, 5);
+    assert.equal(capturedPayload.reported_user_id, 22);
+    assert.equal(okRes.body.data.id, 90);
+  } finally {
+    Room.findByPk = orig.roomFindByPk;
+    Report.create = orig.reportCreate;
+  }
+});
+
+test('migrations: 000_init_base_schema.sql and 002_add_otp_failed_attempts.sql define password_reset_otps idempotently', () => {
+  const baseSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '000_init_base_schema.sql'), 'utf8');
+  const otpSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '002_add_otp_failed_attempts.sql'), 'utf8');
+  assert.match(baseSql, /CREATE TABLE IF NOT EXISTS users/i);
+  assert.match(baseSql, /CREATE TABLE IF NOT EXISTS password_reset_otps/i);
+  assert.match(otpSql, /CREATE TABLE IF NOT EXISTS password_reset_otps/i);
 });
