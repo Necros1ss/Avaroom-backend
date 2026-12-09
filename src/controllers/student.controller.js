@@ -1,7 +1,7 @@
 const { Room, RoomImage, Amenity, User, SavedRoom, StudentUser, StudentPreference, University } = require('../models');
 const { sequelize } = require('../config/database');
 const { formatRoomForApp } = require('./room.controller');
-const { invalidateUserRecommendationCache } = require('../services/recommendation.service');
+const { invalidateUserRecommendationCache, normalizeViText } = require('../services/recommendation.service');
 const { extractTextFromBuffer } = require('../services/ocr.service');
 
 /**
@@ -392,47 +392,131 @@ const updateStudentProfile = async (req, res, next) => {
   }
 };
 
+const normalizeStudentCode = (raw) => {
+  if (!raw) return null;
+  const compact = String(raw).replace(/\s+/g, '').trim();
+  if (!compact) return null;
+
+  const prefixMatch = compact.match(/^(SE|SS|SA|HE|HS|HA|DE|DS|QE|CE|CS|SV|B|K)([0-9OIlSB]{5,12})$/i);
+  if (prefixMatch) {
+    const fixedDigits = prefixMatch[2]
+      .replace(/[Oo]/g, '0')
+      .replace(/[Il]/g, '1')
+      .replace(/[Ss]/g, '5')
+      .replace(/B/g, '8');
+    return `${prefixMatch[1].toUpperCase()}${fixedDigits}`;
+  }
+
+  if (/^[0-9OIlSB]{6,15}$/.test(compact)) {
+    const fixedDigits = compact
+      .replace(/[Oo]/g, '0')
+      .replace(/[Il]/g, '1')
+      .replace(/[Ss]/g, '5')
+      .replace(/B/g, '8');
+    return /^\d{6,15}$/.test(fixedDigits) ? fixedDigits : null;
+  }
+
+  return /^[A-Z0-9]{5,15}$/i.test(compact) && /\d{4,}/.test(compact) ? compact.toUpperCase() : null;
+};
+
+const shouldUpdateStudentName = (currentName, ocrName) => {
+  const cleanOcr = ocrName ? String(ocrName).trim() : '';
+  if (cleanOcr.length < 3) return false;
+  const cleanCurrent = currentName ? String(currentName).trim() : '';
+  if (!cleanCurrent) return true;
+  // Giữ nguyên tên hiện tại nếu khớp không dấu (tránh OCR làm mất dấu tiếng Việt)
+  return normalizeViText(cleanCurrent) !== normalizeViText(cleanOcr);
+};
+
+const extractMemberUniversity = (cleanText) => {
+  const matches = cleanText.match(
+    /(?:Trường\s*ĐH|Truong\s*DH|Trường\s*Đại\s*học|Truong\s*Dai\s*hoc|Đại\s*học|Dai\s*hoc|University|Học\s*viện|Hoc\s*vien|Cao\s*đẳng|Cao\s*dang)[^\n]{2,65}/gi
+  ) || [];
+  if (matches.length === 0) return null;
+  const cleaned = matches.map((m) => m.trim());
+  // Ưu tiên trường thành viên thay vì ĐH chủ quản ("Đại học Quốc gia ...")
+  const member = cleaned.find((m) => !/^(?:trường\s*)?(?:đại\s*học|dai\s*hoc)\s*(?:quốc\s*gia|quoc\s*gia)/i.test(m));
+  return member || cleaned[0];
+};
+
+const stripUniNoise = (name) =>
+  normalizeViText(name)
+    .replace(/^(?:truong\s+)?(?:dai\s*hoc|dh|hoc\s*vien|cao\s*dang)\s+/g, '')
+    .replace(/\b(?:thanh\s*pho\s*ho\s*chi\s*minh|tp\s*ho\s*chi\s*minh|tp\s*hcm|tphcm|hcm|ha\s*noi)\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const matchUniversityId = async (parsedUniversity) => {
+  if (!parsedUniversity || !University || typeof University.findAll !== 'function') return null;
+  const universities = await University.findAll({ attributes: ['id', 'short_name', 'name'] });
+  if (!Array.isArray(universities) || universities.length === 0) return null;
+
+  const normParsed = normalizeViText(parsedUniversity);
+  const coreParsed = stripUniNoise(parsedUniversity);
+
+  for (const uni of universities) {
+    const shortNorm = normalizeViText(uni.short_name);
+    if (shortNorm && shortNorm.length >= 2 && new RegExp(`(?:^|\\s)${shortNorm}(?:$|\\s)`).test(normParsed)) {
+      return Number(uni.id);
+    }
+    const coreUni = stripUniNoise(uni.name);
+    if (coreParsed.length >= 4 && coreUni.length >= 4 && (coreParsed.includes(coreUni) || coreUni.includes(coreParsed))) {
+      return Number(uni.id);
+    }
+  }
+  return null;
+};
+
 const parseStudentCardText = (rawText) => {
   const clean = (rawText || '').replace(/\r/g, '');
   const hasStudentCardContext = /(?:thẻ\s*sinh\s*viên|the\s*sinh\s*vien|student\s*(?:id|card)|đại\s*học|dai\s*hoc|trường\s*đh|truong\s*dh|học\s*viện|hoc\s*vien|cao\s*đẳng|cao\s*dang|university|college|mssv|msv|mã\s*(?:số\s*)?(?:sv|sinh\s*viên))/i.test(clean);
 
   const labeledCodeMatch = clean.match(
-    /(?:MSSV|MSV|Mã\s*(?:số\s*)?(?:SV|sinh\s*viên)|Ma\s*(?:so\s*)?(?:SV|sinh\s*vien)|Student\s*ID)[^\S\n]*[:.#-]*\s*([A-Z0-9]{5,15})/i
+    /(?:MSSV|MSV|Mã\s*(?:số\s*)?(?:SV|sinh\s*viên)|Ma\s*(?:so\s*)?(?:SV|sinh\s*vien)|Student\s*ID)[^\S\n]*[:.#-]*\s*([A-Z0-9l][A-Z0-9l \t]{4,16})/i
   );
 
-  let studentCode = labeledCodeMatch ? labeledCodeMatch[1].trim() : null;
+  let studentCode = labeledCodeMatch ? normalizeStudentCode(labeledCodeMatch[1]) : null;
   if (!studentCode && hasStudentCardContext) {
     const candidates = clean.match(/\b((?:SE|SS|SA|HE|HS|HA|DE|DS|QE|CE|CS|SV|B|K)\d{5,10}|\d{7,10})\b/gi) || [];
     studentCode = candidates.find((c) => !/^0[35789]\d{8}$/.test(c)) || null;
   }
 
   const nameMatch = clean.match(
-    /(?:Họ\s*và\s*tên|Họ\s*tên|Ho\s*va\s*ten|Ho\s*ten|Full\s*name)(?:\s*\/\s*Full\s*name)?[^\S\n]*[:.]*[^\S\n]*(?:\n[^\S\n]*)?([^\n]{3,50})/i
+    /(?:Họ\s*và\s*tên|Họ\s*tên|Ho\s*va\s*ten|Ho\s*ten|Full\s*name|Student\s*name)(?:\s*\/\s*Full\s*name)?[^\S\n]*[:.\-]*[^\S\n]*(?:\n[^\S\n]*)?([^\n]{3,50})/i
   );
   const rawName = nameMatch ? nameMatch[1].replace(/^[,\s:.-]+|[,\s:.-]+$/g, '').trim() : null;
-  let fullName = rawName && !/^\/?\s*Full\s*name/i.test(rawName) ? rawName : null;
+  let fullName = rawName && !/^\/?\s*Full\s*name$/i.test(rawName) && !/\d{4,}/.test(rawName) ? rawName : null;
 
   if (!fullName && hasStudentCardContext) {
-    const afterCardHeader = clean.match(/(?:THẺ\s*SINH\s*VIÊN|THE\s*SINH\s*VIEN|STUDENT\s*(?:ID|CARD))[^\n]*\n([\s\S]{0,200})/i);
-    const searchLines = (afterCardHeader ? afterCardHeader[1] : clean)
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const candidateName = searchLines.find((line) =>
-      /^(?=.*\s)[A-ZÀ-ỸĐ][A-ZÀ-ỸĐ\s]{4,45}$/.test(line) &&
-      !/(ĐẠI\s*HỌC|DAI\s*HOC|TRƯỜNG|TRUONG|HỌC\s*VIỆN|HOC\s*VIEN|CAO\s*ĐẲNG|CAO\s*DANG|UNIVERSITY|COLLEGE|SINH\s*VIÊN|SINH\s*VIEN|STUDENT|CỘNG\s*HÒA|VIỆT\s*NAM)/i.test(line)
-    );
-    if (candidateName) fullName = candidateName;
+    const NON_NAME_RE = /(?:ĐẠI\s*HỌC|DAI\s*HOC|TRƯỜNG|TRUONG|HỌC\s*VIỆN|HOC\s*VIEN|CAO\s*ĐẲNG|CAO\s*DANG|UNIVERSITY|COLLEGE|SINH\s*VIÊN|SINH\s*VIEN|STUDENT|CỘNG\s*HÒA|VIỆT\s*NAM|QUỐC\s*GIA|QUOC\s*GIA|CÔNG\s*NGHỆ|CONG\s*NGHE|THÔNG\s*TIN|THONG\s*TIN|HỒ\s*CHÍ\s*MINH|HO\s*CHI\s*MINH|HÀ\s*NỘI|HA\s*NOI|KHOA|NGÀNH|NGANH|LỚP|LOP|CHÍNH\s*QUY|ĐÀO\s*TẠO|NIÊN\s*KHÓA|NGÀY\s*SINH|NGAY\s*SINH|MSSV|MSV|CARD|BANK|BIDV|VIETCOMBANK|VIETINBANK|AGRIBANK|OCB)/iu;
+    // Khớp tên 2–6 từ: IN HOA ("NGUYỄN VĂN A") hoặc Title Case ("Nguyễn Văn A")
+    const NAME_LINE_RE = /^(?:\p{Lu}\p{Ll}*|\p{Lu}+)(?:\s+(?:\p{Lu}\p{Ll}*|\p{Lu}+)){1,5}$/u;
+
+    const afterCardHeader = clean.match(/(?:THẺ\s*SINH\s*VIÊN|THE\s*SINH\s*VIEN|STUDENT\s*(?:ID|CARD))[^\n]*\n([\s\S]{0,350})/i);
+    const slices = afterCardHeader ? [afterCardHeader[1], clean] : [clean];
+    for (const slice of slices) {
+      const searchLines = slice.split('\n').map((l) => l.trim()).filter(Boolean);
+      const candidateName = searchLines.find((line) =>
+        line.length >= 4 &&
+        line.length <= 45 &&
+        NAME_LINE_RE.test(line) &&
+        !NON_NAME_RE.test(line)
+      );
+      if (candidateName) {
+        fullName = candidateName;
+        break;
+      }
+    }
   }
 
-  const uniMatch = clean.match(/((?:Đại\s*học|Dai\s*hoc|Trường\s*ĐH|Truong\s*DH|University|Học\s*viện|Hoc\s*vien|Cao\s*đẳng|Cao\s*dang)[^\n]{2,60})/i);
+  const university = extractMemberUniversity(clean);
   const yearMatch = clean.match(/\b(?:Khóa|Khoa|Niên\s*khóa|Nien\s*khoa|Course)[^\S\n]*[:.\s]+(?=[0-9A-Za-z \t-]*\d)([0-9A-Za-z \t-]{2,15})/i)
     || clean.match(/\b(20\d{2}[ \t]*-[ \t]*20\d{2})\b/);
 
   return {
     student_code: studentCode,
     full_name: fullName,
-    university: uniMatch ? uniMatch[1].trim() : null,
+    university,
     academic_year: yearMatch ? yearMatch[1].trim() : null,
   };
 };
@@ -469,6 +553,7 @@ const verifyStudentEkyc = async (req, res, next) => {
     }
 
     const studentCode = parsed.student_code;
+    const matchedUniversityId = await matchUniversityId(parsed.university).catch(() => null);
 
     let profile = await StudentUser.findOne({ where: { user_id: studentId } });
     if (!profile) {
@@ -476,13 +561,21 @@ const verifyStudentEkyc = async (req, res, next) => {
         user_id: studentId,
         student_code: studentCode,
         academic_year: parsed.academic_year || (body.academic_year ? String(body.academic_year).trim() : null),
+        university_id: matchedUniversityId,
         is_edu_verified: true,
       });
     } else {
       if (studentCode) profile.student_code = studentCode;
       if (parsed.academic_year) profile.academic_year = parsed.academic_year;
+      if (matchedUniversityId) profile.university_id = matchedUniversityId;
       profile.is_edu_verified = true;
       await profile.save();
+    }
+
+    if (shouldUpdateStudentName(req.user.full_name, parsed.full_name)) {
+      const updatedName = parsed.full_name.trim();
+      await User.update({ full_name: updatedName }, { where: { id: studentId } });
+      req.user.full_name = updatedName;
     }
 
     return res.json({
@@ -490,8 +583,9 @@ const verifyStudentEkyc = async (req, res, next) => {
       message: 'Xác thực thẻ sinh viên thành công',
       data: {
         student_code: profile.student_code,
-        full_name: parsed.full_name || req.user.full_name,
+        full_name: req.user.full_name || parsed.full_name,
         university: parsed.university,
+        university_id: profile.university_id || null,
         academic_year: profile.academic_year,
         is_edu_verified: true,
       },
@@ -512,4 +606,7 @@ module.exports = {
   updateStudentProfile,
   verifyStudentEkyc,
   parseStudentCardText,
+  normalizeStudentCode,
+  shouldUpdateStudentName,
+  matchUniversityId,
 };

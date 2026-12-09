@@ -12,15 +12,17 @@ const createHttpError = (statusCode, message) => {
 };
 
 const detectImageMeta = (buf) => {
-  if (buf && buf.length >= 12) {
-    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-      return { mime: 'image/png', filename: 'card.png' };
-    }
-    if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
-      return { mime: 'image/webp', filename: 'card.webp' };
-    }
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mime: 'image/jpeg', filename: 'card.jpg' };
   }
-  return { mime: 'image/jpeg', filename: 'card.jpg' };
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { mime: 'image/png', filename: 'card.png' };
+  }
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return { mime: 'image/webp', filename: 'card.webp' };
+  }
+  return null;
 };
 
 async function extractTextFromBuffer(imageBuffer) {
@@ -49,13 +51,17 @@ async function extractTextFromBuffer(imageBuffer) {
     throw createHttpError(503, 'Dịch vụ nhận diện OCR chưa được cấu hình (thiếu OCR_SPACE_API_KEY).');
   }
 
-  const { mime, filename } = detectImageMeta(imageBuffer);
+  const meta = detectImageMeta(imageBuffer);
+  if (!meta) {
+    throw createHttpError(400, 'File ảnh không hợp lệ hoặc bị hỏng. Vui lòng chụp lại ảnh định dạng JPG, PNG hoặc WEBP.');
+  }
+  const { mime, filename } = meta;
   let lastServiceError = null;
 
   for (const apiKey of apiKeys) {
     for (const engine of ['2', '1']) {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
       try {
         const blob = new Blob([imageBuffer], { type: mime });
         const fd = new FormData();
@@ -72,6 +78,10 @@ async function extractTextFromBuffer(imageBuffer) {
           body: fd,
           signal: controller.signal,
         });
+
+        if (response.status === 400) {
+          throw createHttpError(422, 'Ảnh không hợp lệ hoặc không thể đọc được. Vui lòng chụp lại ảnh rõ nét hơn.');
+        }
 
         if (response.status === 413) {
           throw createHttpError(413, 'Ảnh vượt quá dung lượng tối đa cho phép của dịch vụ OCR.');

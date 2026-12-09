@@ -5,7 +5,7 @@ const { Readable } = require('node:stream');
 const env = require('../src/config/env');
 const upload = require('../src/middleware/upload.middleware');
 const { extractTextFromBuffer, parseFrontCCCD } = require('../src/services/ocr.service');
-const { parseStudentCardText } = require('../src/controllers/student.controller');
+const { parseStudentCardText, normalizeStudentCode, shouldUpdateStudentName } = require('../src/controllers/student.controller');
 
 test('parseFrontCCCD: parses bilingual chip CCCD (female, origin, residence) and 2024 ID card', () => {
   const chipCard = `CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
@@ -77,7 +77,7 @@ Hotline: 02854457777`;
   const parsedCard = parseStudentCardText(studentCard);
   assert.equal(parsedCard.student_code, '2280601234');
   assert.equal(parsedCard.full_name, 'TRẦN MINH KHOA');
-  assert.equal(parsedCard.university, 'ĐẠI HỌC CÔNG NGHỆ TP.HCM (HUTECH)');
+  assert.equal(parsedCard.university, 'TRƯỜNG ĐẠI HỌC CÔNG NGHỆ TP.HCM (HUTECH)');
   assert.equal(parsedCard.academic_year, '2022 - 2026');
 
   const fakeReceipt = `CỬA HÀNG ĐIỆN THOẠI ABC
@@ -94,7 +94,7 @@ Khoa: 2022 - 2026`;
   const parsedUnaccented = parseStudentCardText(unaccentedCard);
   assert.equal(parsedUnaccented.student_code, 'SE201234');
   assert.equal(parsedUnaccented.full_name, 'TRAN MINH KHOA');
-  assert.equal(parsedUnaccented.university, 'DAI HOC BACH KHOA TP.HCM');
+  assert.equal(parsedUnaccented.university, 'TRUONG DAI HOC BACH KHOA TP.HCM');
   assert.equal(parsedUnaccented.academic_year, '2022 - 2026');
 
   const uitCard = `ĐẠI HỌC QUỐC GIA THÀNH PHỐ HỒ CHÍ MINH
@@ -109,6 +109,36 @@ Khoa Công nghệ thông tin
   assert.equal(parsedUit.student_code, '21210123');
   assert.equal(parsedUit.full_name, 'NGUYỄN VĂN A');
   assert.equal(parsedUit.academic_year, '2021');
+
+  const uitTitleCase = `ĐẠI HỌC QUỐC GIA TP. HỒ CHÍ MINH
+TRƯỜNG ĐẠI HỌC CÔNG NGHỆ THÔNG TIN
+THẺ SINH VIÊN
+Trần Minh Tuấn
+Khóa 2023 - 2027
+Khoa Công nghệ Phần mềm
+23521512`;
+  const parsedUitTitle = parseStudentCardText(uitTitleCase);
+  assert.equal(parsedUitTitle.student_code, '23521512');
+  assert.equal(parsedUitTitle.full_name, 'Trần Minh Tuấn');
+  assert.equal(parsedUitTitle.university, 'TRƯỜNG ĐẠI HỌC CÔNG NGHỆ THÔNG TIN');
+  assert.equal(parsedUitTitle.academic_year, '2023 - 2027');
+
+  // Chuẩn hóa MSSV dính khoảng trắng / nhầm ký tự O, I, l, S, B
+  assert.equal(normalizeStudentCode('1811 OO18'), '18110018');
+  assert.equal(normalizeStudentCode('SE 2O123I'), 'SE201231');
+  assert.equal(normalizeStudentCode('23S2l51B'), '23521518');
+
+  // Không ghi đè tên có dấu bằng tên OCR mất dấu; vẫn cập nhật khi tên cũ là "ABC"
+  assert.equal(shouldUpdateStudentName('Nguyễn Thị Thuỳ Trang', 'NGUYÊN THỊ THUY TRANG'), false);
+  assert.equal(shouldUpdateStudentName('ABC', 'NGUYỄN VĂN A'), true);
+  assert.equal(shouldUpdateStudentName('', 'NGUYỄN VĂN A'), true);
+});
+
+test('extractTextFromBuffer: rejects corrupt/non-image buffer with 400 before calling OCR API', async () => {
+  await assert.rejects(
+    () => extractTextFromBuffer(Buffer.from('not-a-valid-jpeg-file-data')),
+    (err) => err && err.statusCode === 400
+  );
 });
 
 test('extractTextFromBuffer: throws 413 when buffer exceeds OCR_MAX_FILE_SIZE_KB', async () => {
