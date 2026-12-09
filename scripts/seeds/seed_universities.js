@@ -2,9 +2,9 @@
  * Seed dữ liệu danh sách trường đại học mẫu (idempotent theo short_name + campus_name)
  * Chạy: node seed_universities.js
  */
-require('dotenv').config({ path: __dirname + '/.env' });
-const { sequelize } = require('./src/config/database');
-const { University } = require('./src/models');
+require('dotenv').config({ path: __dirname + '/../../.env' });
+const { sequelize } = require('../../src/config/database');
+const { University } = require('../../src/models');
 
 const UNIVERSITIES = [
   {
@@ -14,6 +14,38 @@ const UNIVERSITIES = [
     address: 'Đông Hòa, Dĩ An, Bình Dương / Thủ Đức, TP.HCM',
     latitude: 10.8805,
     longitude: 106.7826,
+  },
+  {
+    name: 'Đại học Công nghệ Thông tin TP.HCM',
+    short_name: 'UIT',
+    campus_name: 'Khu phố 6, Linh Trung',
+    address: 'Khu phố 6, P. Linh Trung, TP. Thủ Đức, TP.HCM',
+    latitude: 10.8700,
+    longitude: 106.8031,
+  },
+  {
+    name: 'Đại học Khoa học Xã hội và Nhân văn TP.HCM',
+    short_name: 'USSH',
+    campus_name: 'Cơ sở Thủ Đức',
+    address: 'Khu phố 6, P. Linh Trung, TP. Thủ Đức, TP.HCM',
+    latitude: 10.8725,
+    longitude: 106.8020,
+  },
+  {
+    name: 'Đại học Kinh tế - Luật TP.HCM',
+    short_name: 'UEL',
+    campus_name: 'Cơ sở Linh Xuân',
+    address: '669 Quốc lộ 1, P. Linh Xuân, TP. Thủ Đức, TP.HCM',
+    latitude: 10.8708,
+    longitude: 106.7783,
+  },
+  {
+    name: 'Đại học Quốc tế TP.HCM',
+    short_name: 'IU',
+    campus_name: 'Cơ sở Thủ Đức',
+    address: 'Khu phố 6, P. Linh Trung, TP. Thủ Đức, TP.HCM',
+    latitude: 10.8776,
+    longitude: 106.8016,
   },
   {
     name: 'Đại học Bách Khoa TP.HCM',

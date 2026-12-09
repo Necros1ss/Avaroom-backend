@@ -2,9 +2,9 @@
  * Seed dữ liệu phòng trọ mẫu chuẩn theo schema.sql
  * Chạy trên VPS: node seed_rooms.js
  */
-require('dotenv').config({ path: __dirname + '/.env' });
-const { sequelize } = require('./src/config/database');
-const { Room, RoomImage, Amenity, User } = require('./src/models');
+require('dotenv').config({ path: __dirname + '/../../.env' });
+const { sequelize } = require('../../src/config/database');
+const { Room, RoomImage, Amenity, User } = require('../../src/models');
 
 const seedRooms = async () => {
   try {

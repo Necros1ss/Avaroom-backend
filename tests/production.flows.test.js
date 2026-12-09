@@ -185,7 +185,7 @@ test('verifyStudentEkyc: rejects 422 when OCR finds no student_code despite body
 
     const req = {
       user: { id: 9, full_name: 'Student' },
-      files: { card: [{ buffer: Buffer.from([1, 2, 3]) }] },
+      files: { card: [{ buffer: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(16)]) }] },
       body: { student_code: 'FAKE999999' },
     };
     const res = createMockRes();
@@ -422,5 +422,37 @@ test('createStudentReview: blocks unverified students (403) and allows students 
     Review.create = orig.reviewCreate;
     Review.findByPk = orig.reviewFindByPk;
     Notification.create = orig.notifCreate;
+  }
+});
+
+test('getMyRooms & getRoomReviews: apply bounded limit and offset pagination', async () => {
+  const { getMyRooms } = require('../src/controllers/room.controller');
+  const { getRoomReviews } = require('../src/controllers/review.controller');
+  const origRoomFindAll = Room.findAll;
+  const origReviewFindAll = Review.findAll;
+  const captured = {};
+
+  try {
+    Room.findAll = async (opts) => {
+      captured.roomQuery = { limit: opts.limit, offset: opts.offset };
+      return [];
+    };
+    Review.findAll = async (opts) => {
+      captured.reviewQuery = { limit: opts.limit, offset: opts.offset };
+      return [];
+    };
+
+    const resRooms = createMockRes();
+    await getMyRooms({ user: { id: 5 }, query: { page: '2', limit: '200' } }, resRooms, (e) => { throw e; });
+    assert.equal(resRooms.statusCode, 200);
+    assert.deepEqual(captured.roomQuery, { limit: 100, offset: 100 });
+
+    const resReviews = createMockRes();
+    await getRoomReviews({ params: { id: '10' }, query: {} }, resReviews, (e) => { throw e; });
+    assert.equal(resReviews.statusCode, 200);
+    assert.deepEqual(captured.reviewQuery, { limit: 50, offset: 0 });
+  } finally {
+    Room.findAll = origRoomFindAll;
+    Review.findAll = origReviewFindAll;
   }
 });

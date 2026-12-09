@@ -2,8 +2,8 @@
  * Seed 20 phòng trọ thực tế khu vực lân cận Khu Đô thị Đại học Quốc gia TP.HCM (Làng ĐH Thủ Đức).
  * Idempotent: kiểm tra theo title, chạy lại không tạo trùng.
  */
-const { sequelize } = require('./src/config/database');
-const { User, Room, RoomImage, Amenity } = require('./src/models');
+const { sequelize } = require('../../src/config/database');
+const { User, Room, RoomImage, Amenity } = require('../../src/models');
 
 const IMAGES = [
   'https://images.unsplash.com/photo-1522708323590-d24dbb6b0267?w=800',
