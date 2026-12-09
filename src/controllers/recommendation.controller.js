@@ -7,7 +7,7 @@ const { getRecommendedRooms } = require('../services/recommendation.service');
 const getRecommendations = async (req, res, next) => {
   try {
     const mode = req.query.mode || 'all';
-    const limit = parseInt(req.query.limit, 10) || 10;
+    const limit = parseInt(req.query.limit, 10) || 25;
     const refresh = req.query.refresh === 'true' || req.query.refresh === '1';
 
     const result = await getRecommendedRooms({

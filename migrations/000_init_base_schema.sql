@@ -101,6 +101,13 @@ CREATE TABLE IF NOT EXISTS landlord_profiles (
     identity_card_number VARCHAR(20),
     identity_card_front VARCHAR(500),
     identity_card_back VARCHAR(500),
+    cccd_full_name VARCHAR(150),
+    date_of_birth VARCHAR(30),
+    gender VARCHAR(20),
+    place_of_origin TEXT,
+    place_of_residence TEXT,
+    issue_date VARCHAR(30),
+    issue_place VARCHAR(255),
     contact_address TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP

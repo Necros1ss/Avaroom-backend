@@ -24,6 +24,7 @@ StudentPreference.init(
     sleep_schedule: { type: DataTypes.STRING(20), allowNull: true },
     smoking: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     pets: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+    habits: { type: DataTypes.ARRAY(DataTypes.TEXT), allowNull: false, defaultValue: [] },
   },
   {
     sequelize,

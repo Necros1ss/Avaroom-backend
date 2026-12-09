@@ -306,6 +306,12 @@ const formatRoomForApp = (room) => {
     parking_fee: plain.parking_fee != null ? Math.round(Number(plain.parking_fee)) : null,
     area: Number(plain.area_sqm) || 0,
     room_type: plain.room_type,
+    gender_requirement: plain.gender_requirement || 'ANY',
+    lifestyle_tags: Array.isArray(plain.lifestyle_tags) ? plain.lifestyle_tags : [],
+    available_slots: Array.isArray(plain.available_slots) ? plain.available_slots : [],
+    amenities: Array.isArray(plain.amenities)
+      ? plain.amenities.map((a) => a && a.name).filter(Boolean)
+      : [],
     max_occupants: plain.max_occupants || 2,
     ...amenityFlags,
     thumbnail_url: thumbnailUrl,
@@ -436,7 +442,7 @@ const getRoomsOnMap = async (req, res, next) => {
       });
     }
 
-    const attributes = ['id', 'title', 'price', 'room_type', 'latitude', 'longitude', 'district', 'province'];
+    const attributes = ['id', 'title', 'price', 'room_type', 'latitude', 'longitude', 'district', 'province', 'is_featured', 'created_at'];
     if (haversineSql) {
       attributes.push([Sequelize.literal(haversineSql), 'distance_km']);
     }
@@ -622,6 +628,28 @@ const parseOptionalFee = (val) => {
   return Number.isFinite(num) && num >= 0 ? num : null;
 };
 
+const normalizeAvailableSlots = (raw) => {
+  if (!Array.isArray(raw)) return null;
+  const cleaned = Array.from(new Set(
+    raw
+      .filter((s) => typeof s === 'string' && /^\d{2}:\d{2}(\s*-\s*\d{2}:\d{2})?$/.test(s.trim()))
+      .map((s) => s.trim().replace(/\s*-\s*/, '-'))
+  )).slice(0, 12);
+  return cleaned.length > 0 ? cleaned : null;
+};
+
+const normalizeLifestyleTags = (raw) => {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(new Set(
+    raw.map((t) => String(t || '').trim()).filter(Boolean)
+  )).slice(0, 12);
+};
+
+const normalizeGenderRequirement = (raw) => {
+  const val = String(raw || 'ANY').toUpperCase();
+  return ['ANY', 'MALE', 'FEMALE'].includes(val) ? val : 'ANY';
+};
+
 const createRoom = async (req, res, next) => {
   try {
     const {
@@ -629,7 +657,8 @@ const createRoom = async (req, res, next) => {
       electricity_cost, water_cost, internet_cost, parking_fee,
       area_sqm, max_occupants,
       province, district, ward, street_address, latitude, longitude,
-      room_type, images, image_urls, amenity_ids,
+      room_type, images, image_urls, amenity_ids, available_slots,
+      gender_requirement, lifestyle_tags,
     } = req.body;
 
     if (!title || !price || !district || !street_address) {
@@ -643,6 +672,8 @@ const createRoom = async (req, res, next) => {
     const validImages = rawImages
       .filter((u) => typeof u === 'string' && /^(https?:\/\/|\/uploads\/)/i.test(u.trim()))
       .slice(0, 10);
+
+    const validSlots = normalizeAvailableSlots(available_slots);
 
     const transaction = await sequelize.transaction();
     let newRoom;
@@ -658,6 +689,7 @@ const createRoom = async (req, res, next) => {
         internet_cost: parseOptionalFee(internet_cost),
         parking_fee: parseOptionalFee(parking_fee),
         area_sqm: Number(area_sqm) || 20,
+        available_slots: validSlots,
         max_occupants: Number(max_occupants) || 2,
         province: province || 'TP. Hồ Chí Minh',
         district,
@@ -666,6 +698,8 @@ const createRoom = async (req, res, next) => {
         latitude: Number(latitude) || 10.7769,
         longitude: Number(longitude) || 106.7009,
         room_type: room_type || 'PRIVATE_ROOM',
+        gender_requirement: normalizeGenderRequirement(gender_requirement),
+        lifestyle_tags: normalizeLifestyleTags(lifestyle_tags),
         room_status: 'AVAILABLE',
         // shortcut: auto-approve rooms until an admin moderation flow exists
         approval_status: 'APPROVED',
@@ -735,6 +769,15 @@ const updateRoom = async (req, res, next) => {
     fields.forEach((f) => {
       if (req.body[f] !== undefined) room[f] = req.body[f];
     });
+    if (req.body.available_slots !== undefined) {
+      room.available_slots = normalizeAvailableSlots(req.body.available_slots);
+    }
+    if (req.body.gender_requirement !== undefined) {
+      room.gender_requirement = normalizeGenderRequirement(req.body.gender_requirement);
+    }
+    if (req.body.lifestyle_tags !== undefined) {
+      room.lifestyle_tags = normalizeLifestyleTags(req.body.lifestyle_tags);
+    }
 
     await room.save({ transaction });
 
@@ -861,6 +904,134 @@ const getMyRooms = async (req, res, next) => {
   }
 };
 
+const haversineKm = (lat1, lng1, lat2, lng2) => {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2
+    + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+/**
+ * GET /api/rooms/compare?ids=id1,id2[&lat=...&lng=...]
+ * So sánh 2 phòng trọ kèm điểm đánh giá tổng của chủ trọ (hỗ trợ cả phòng đã RENTED)
+ */
+const compareRooms = async (req, res, next) => {
+  try {
+    const rawIds = String(req.query.ids || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const ids = Array.from(new Set(rawIds.map((s) => (/^\d+$/.test(s) ? Number(s) : NaN)).filter((n) => n > 0)));
+    if (rawIds.length !== 2 || ids.length !== 2) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng cung cấp đúng 2 mã phòng hợp lệ khác nhau (ids=id1,id2)',
+      });
+    }
+
+    const rooms = await Room.findAll({
+      where: {
+        id: { [Op.in]: ids },
+        room_status: { [Op.ne]: 'HIDDEN' },
+        approval_status: env.NODE_ENV === 'production'
+          ? 'APPROVED'
+          : { [Op.in]: ['APPROVED', 'PENDING'] },
+      },
+      include: [
+        {
+          model: User,
+          as: 'landlord',
+          attributes: ['id', 'full_name', 'avatar_url', 'phone_number'],
+          include: [
+            {
+              model: LandlordUser,
+              as: 'landlordProfile',
+              attributes: ['phone_number', 'contact_address', 'identity_card_number'],
+              required: false,
+            },
+          ],
+        },
+        {
+          model: RoomImage,
+          as: 'images',
+          attributes: ['id', 'image_url', 'is_cover', 'display_order'],
+        },
+        {
+          model: Amenity,
+          as: 'amenities',
+          attributes: ['id', 'name', 'icon_url'],
+          through: { attributes: [] },
+        },
+      ],
+    });
+
+    if (rooms.length < 2) {
+      return res.status(404).json({
+        success: false,
+        message: 'Không tìm thấy đủ 2 phòng trọ để so sánh',
+      });
+    }
+
+    await attachReviewStats(rooms);
+
+    // Tính rate sao tổng hợp của từng chủ trọ trên tất cả phòng của họ
+    const landlordIds = Array.from(new Set(rooms.map((r) => Number(r.landlord_id)).filter((id) => id > 0)));
+    const landlordStats = new Map();
+    if (landlordIds.length > 0) {
+      const landlordReviews = await Review.findAll({
+        include: [{
+          model: Room,
+          as: 'room',
+          where: { landlord_id: { [Op.in]: landlordIds } },
+          attributes: ['landlord_id'],
+          required: true,
+        }],
+        attributes: ['rating'],
+      });
+      for (const rev of landlordReviews) {
+        const lid = Number(rev.room?.landlord_id);
+        if (!lid) continue;
+        const entry = landlordStats.get(lid) || { sum: 0, count: 0 };
+        entry.sum += Number(rev.rating || 0);
+        entry.count += 1;
+        landlordStats.set(lid, entry);
+      }
+    }
+
+    const refLat = req.query.lat !== undefined ? Number(req.query.lat) : NaN;
+    const refLng = req.query.lng !== undefined ? Number(req.query.lng) : NaN;
+    const hasRefCoords = Number.isFinite(refLat) && Number.isFinite(refLng)
+      && Math.abs(refLat) <= 90 && Math.abs(refLng) <= 180;
+
+    const byId = new Map();
+    for (const room of rooms) {
+      const formatted = formatRoomForApp(room);
+      const plain = room.get ? room.get({ plain: true }) : room;
+      if (formatted.landlord) {
+        const lid = Number(plain.landlord_id);
+        const stat = landlordStats.get(lid);
+        formatted.landlord.average_rating = stat && stat.count > 0
+          ? Math.round((stat.sum / stat.count) * 10) / 10
+          : null;
+        formatted.landlord.review_count = stat ? stat.count : 0;
+        formatted.landlord.is_verified = Boolean(plain.landlord?.landlordProfile?.identity_card_number);
+      }
+      if (hasRefCoords && formatted.latitude && formatted.longitude) {
+        formatted.distance_km = Math.round(haversineKm(refLat, refLng, formatted.latitude, formatted.longitude) * 100) / 100;
+      }
+      byId.set(Number(formatted.id), formatted);
+    }
+
+    const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
+    return res.json({
+      success: true,
+      data: { rooms: ordered },
+    });
+  } catch (error) {
+    console.error('❌ [compareRooms Error]:', error);
+    next(error);
+  }
+};
+
 module.exports = {
   resolveImageUrl,
   formatRoomForApp,
@@ -868,6 +1039,7 @@ module.exports = {
   getRooms,
   getRoomsOnMap,
   getRoomById,
+  compareRooms,
   uploadRoomImages,
   createRoom,
   updateRoom,

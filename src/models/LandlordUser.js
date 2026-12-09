@@ -37,6 +37,34 @@ LandlordUser.init(
       type: DataTypes.STRING(500),
       allowNull: true,
     },
+    cccd_full_name: {
+      type: DataTypes.STRING(150),
+      allowNull: true,
+    },
+    date_of_birth: {
+      type: DataTypes.STRING(30),
+      allowNull: true,
+    },
+    gender: {
+      type: DataTypes.STRING(20),
+      allowNull: true,
+    },
+    place_of_origin: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    place_of_residence: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    issue_date: {
+      type: DataTypes.STRING(30),
+      allowNull: true,
+    },
+    issue_place: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+    },
     contact_address: {
       type: DataTypes.TEXT,
       allowNull: true,

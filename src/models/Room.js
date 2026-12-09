@@ -54,6 +54,17 @@ Room.init(
     moderated_at: { type: DataTypes.DATE, allowNull: true },
     view_count: { type: DataTypes.INTEGER, defaultValue: 0 },
     is_featured: { type: DataTypes.BOOLEAN, defaultValue: false },
+    available_slots: { type: DataTypes.JSONB, allowNull: true, defaultValue: null },
+    gender_requirement: {
+      type: DataTypes.STRING(20),
+      allowNull: false,
+      defaultValue: 'ANY',
+    },
+    lifestyle_tags: {
+      type: DataTypes.ARRAY(DataTypes.TEXT),
+      allowNull: false,
+      defaultValue: [],
+    },
   },
   {
     sequelize,

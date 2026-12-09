@@ -110,6 +110,7 @@ const saveRoom = async (req, res, next) => {
       student_id: studentId,
       room_id: roomId,
     });
+    invalidateUserRecommendationCache(studentId);
 
     return res.status(201).json({
       success: true,
@@ -146,6 +147,7 @@ const removeSavedRoom = async (req, res, next) => {
     }
 
     await saved.destroy();
+    invalidateUserRecommendationCache(studentId);
 
     return res.json({
       success: true,
@@ -214,6 +216,7 @@ const getPreferences = async (req, res, next) => {
         sleep_schedule: preference ? preference.sleep_schedule : null,
         smoking: preference ? Boolean(preference.smoking) : false,
         pets: preference ? Boolean(preference.pets) : false,
+        habits: preference && Array.isArray(preference.habits) ? preference.habits : [],
       },
     });
   } catch (error) {
@@ -243,6 +246,7 @@ const updatePreferences = async (req, res, next) => {
       sleep_schedule,
       smoking,
       pets,
+      habits,
     } = req.body;
 
     if (university_id !== undefined) {
@@ -279,6 +283,11 @@ const updatePreferences = async (req, res, next) => {
     if (sleep_schedule !== undefined) prefUpdates.sleep_schedule = sleep_schedule;
     if (smoking !== undefined) prefUpdates.smoking = Boolean(smoking);
     if (pets !== undefined) prefUpdates.pets = Boolean(pets);
+    if (Array.isArray(habits)) {
+      prefUpdates.habits = Array.from(new Set(
+        habits.map((h) => String(h || '').trim()).filter(Boolean)
+      )).slice(0, 15);
+    }
 
     const [preference] = await StudentPreference.findOrCreate({
       where: { user_id: studentId },
@@ -315,6 +324,7 @@ const updatePreferences = async (req, res, next) => {
         sleep_schedule: preference.sleep_schedule,
         smoking: Boolean(preference.smoking),
         pets: Boolean(preference.pets),
+        habits: Array.isArray(preference.habits) ? preference.habits : [],
       },
     });
   } catch (error) {

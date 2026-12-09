@@ -45,6 +45,26 @@ Giới tính: Nam`;
   assert.equal(parsed2024.gender, 'Nam');
 });
 
+test('parseFrontCCCD: handles 2-line residence interleaved with unaccented expiry label', () => {
+  const interleaved = `CĂN CƯỚC CÔNG DÂN
+Số / No.: 079203099999
+Họ và tên / Full name:
+TRẦN VĂN B
+Ngày sinh / Date of birth: 10/10/1995
+Giới tính / Sex: Nam
+Quê quán / Place of origin: Quảng Ngãi
+Nơi thường trú / Place of residence: 225/13/11/6 Phạm
+Có giá trị đên
+10/10/2035
+Văn Bạch, Phường 15, Tân Bình, TP. Hồ Chí Minh`;
+
+  const parsed = parseFrontCCCD(interleaved);
+  assert.equal(
+    parsed.place_of_residence,
+    '225/13/11/6 Phạm Văn Bạch, Phường 15, Tân Bình, TP. Hồ Chí Minh'
+  );
+});
+
 test('parseStudentCardText: parses bilingual student card and rejects phone number on non-student text', () => {
   const studentCard = `TRƯỜNG ĐẠI HỌC CÔNG NGHỆ TP.HCM (HUTECH)
 THẺ SINH VIÊN / STUDENT ID CARD

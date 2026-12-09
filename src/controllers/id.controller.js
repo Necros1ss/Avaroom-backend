@@ -80,10 +80,26 @@ const verifyLandlordEkyc = async (req, res, next) => {
                 });
             }
 
-            await LandlordUser.update(
-                { identity_card_number: extractedData.id_card_number },
-                { where: { user_id: userId }, transaction }
-            );
+            const cccdFields = {
+                identity_card_number: extractedData.id_card_number,
+                cccd_full_name: extractedData.full_name || null,
+                date_of_birth: extractedData.dob || null,
+                gender: extractedData.gender || null,
+                place_of_origin: extractedData.place_of_origin || null,
+                place_of_residence: extractedData.place_of_residence || null,
+                issue_date: backData.issue_date || null,
+                issue_place: backData.issue_place || null,
+            };
+
+            const existingProfile = await LandlordUser.findOne({
+                where: { user_id: userId },
+                transaction,
+            });
+            if (existingProfile) {
+                await existingProfile.update(cccdFields, { transaction });
+            } else {
+                await LandlordUser.create({ user_id: userId, ...cccdFields }, { transaction });
+            }
             await User.update(
                 { status: 'ACTIVE' },
                 { where: { id: userId }, transaction }

@@ -101,38 +101,43 @@ const formatConversationForUser = (conversation, currentUserId, unreadCount = 0,
  */
 const createOrGetConversation = async (req, res, next) => {
   try {
-    const studentId = req.userId;
+    const currentUserId = req.userId;
+    const isLandlordCaller = req.user.role === 'LANDLORD';
 
-    // 1. Chỉ STUDENT mới có quyền khởi tạo cuộc trò chuyện mới
-    if (req.user.role !== 'STUDENT') {
+    // 1. Cho phép STUDENT và LANDLORD khởi tạo cuộc trò chuyện
+    if (req.user.role !== 'STUDENT' && !isLandlordCaller) {
       return res.status(403).json({
         success: false,
-        message: 'Chỉ tài khoản sinh viên (STUDENT) mới có quyền khởi tạo cuộc trò chuyện',
+        message: 'Chỉ tài khoản sinh viên hoặc chủ trọ mới có quyền khởi tạo cuộc trò chuyện',
       });
     }
 
-    const { recipient_id, landlord_id, room_id } = req.body;
-    const rawTargetId = recipient_id !== undefined && recipient_id !== null ? recipient_id : landlord_id;
+    const { recipient_id, landlord_id, student_id, room_id } = req.body;
+    const rawTargetId = recipient_id !== undefined && recipient_id !== null
+      ? recipient_id
+      : (isLandlordCaller ? student_id : landlord_id);
 
-    // 2. Kiểm tra recipient_id / landlord_id
+    // 2. Kiểm tra ID người nhận
     if (!isPositiveInt(rawTargetId)) {
       return res.status(400).json({
         success: false,
-        message: 'Vui lòng cung cấp recipient_id hoặc landlord_id hợp lệ (số nguyên dương)',
+        message: isLandlordCaller
+          ? 'Vui lòng cung cấp recipient_id hoặc student_id hợp lệ (số nguyên dương)'
+          : 'Vui lòng cung cấp recipient_id hoặc landlord_id hợp lệ (số nguyên dương)',
       });
     }
 
     const targetUserId = Number(rawTargetId);
 
     // Không được tự chat với chính mình
-    if (Number(targetUserId) === Number(studentId)) {
+    if (Number(targetUserId) === Number(currentUserId)) {
       return res.status(400).json({
         success: false,
         message: 'Không thể khởi tạo cuộc trò chuyện với chính tài khoản của bạn',
       });
     }
 
-    // 3. Xác minh người nhận có tồn tại và có role LANDLORD hoặc STUDENT
+    // 3. Xác minh người nhận có tồn tại và có role phù hợp
     const recipient = await User.findByPk(targetUserId, {
       attributes: ['id', 'full_name', 'avatar_url', 'phone_number', 'role', 'status'],
     });
@@ -141,6 +146,13 @@ const createOrGetConversation = async (req, res, next) => {
       return res.status(404).json({
         success: false,
         message: 'Không tìm thấy tài khoản người nhận được chỉ định',
+      });
+    }
+
+    if (isLandlordCaller && recipient.role !== 'STUDENT') {
+      return res.status(400).json({
+        success: false,
+        message: 'Chủ trọ chỉ có thể khởi tạo cuộc trò chuyện với sinh viên',
       });
     }
 
@@ -158,7 +170,7 @@ const createOrGetConversation = async (req, res, next) => {
       });
     }
 
-    // 4. Nếu có room_id: kiểm tra phòng trọ tồn tại (và thuộc quyền sở hữu nếu nhắn tin với chủ trọ)
+    // 4. Nếu có room_id: kiểm tra phòng trọ tồn tại và thuộc chủ trọ tương ứng
     let targetRoomId = null;
     let roomInstance = null;
 
@@ -186,7 +198,10 @@ const createOrGetConversation = async (req, res, next) => {
         });
       }
 
-      if (recipient.role === 'LANDLORD' && parseInt(roomInstance.landlord_id, 10) !== targetUserId) {
+      const expectedLandlordId = isLandlordCaller
+        ? Number(currentUserId)
+        : (recipient.role === 'LANDLORD' ? targetUserId : null);
+      if (expectedLandlordId !== null && parseInt(roomInstance.landlord_id, 10) !== expectedLandlordId) {
         return res.status(400).json({
           success: false,
           message: 'Phòng trọ này không thuộc về chủ trọ được chỉ định',
@@ -196,21 +211,25 @@ const createOrGetConversation = async (req, res, next) => {
       targetRoomId = parsedRoomId;
     }
 
-    // 5. Tìm kiếm cuộc trò chuyện đã tồn tại (hỗ trợ cả cặp STUDENT-STUDENT theo 2 chiều)
-    const whereCondition = {
-      student_id: studentId,
-      landlord_id: targetUserId,
-      room_id: targetRoomId,
-    };
-    const findExistingCondition = recipient.role === 'STUDENT'
+    // 5. Tìm kiếm cuộc trò chuyện đã tồn tại (kiểm tra 2 chiều qua Op.or)
+    const whereCondition = isLandlordCaller
       ? {
+          student_id: targetUserId,
+          landlord_id: currentUserId,
           room_id: targetRoomId,
-          [Op.or]: [
-            { student_id: studentId, landlord_id: targetUserId },
-            { student_id: targetUserId, landlord_id: studentId },
-          ],
         }
-      : whereCondition;
+      : {
+          student_id: currentUserId,
+          landlord_id: targetUserId,
+          room_id: targetRoomId,
+        };
+    const findExistingCondition = {
+      room_id: targetRoomId,
+      [Op.or]: [
+        { student_id: currentUserId, landlord_id: targetUserId },
+        { student_id: targetUserId, landlord_id: currentUserId },
+      ],
+    };
 
     const includeOptions = [
       {
@@ -240,11 +259,11 @@ const createOrGetConversation = async (req, res, next) => {
     });
 
     if (conversation) {
-      const { unreadCount, latestMessage } = await getConversationMeta(conversation.id, studentId);
+      const { unreadCount, latestMessage } = await getConversationMeta(conversation.id, currentUserId);
       return res.status(200).json({
         success: true,
         message: 'Lấy cuộc trò chuyện thành công',
-        data: formatConversationForUser(conversation, studentId, unreadCount, latestMessage),
+        data: formatConversationForUser(conversation, currentUserId, unreadCount, latestMessage),
       });
     }
 
@@ -262,7 +281,7 @@ const createOrGetConversation = async (req, res, next) => {
       return res.status(201).json({
         success: true,
         message: 'Khởi tạo cuộc trò chuyện thành công',
-        data: formatConversationForUser(conversation, studentId),
+        data: formatConversationForUser(conversation, currentUserId),
       });
     } catch (createError) {
       await transaction.rollback();
@@ -275,11 +294,11 @@ const createOrGetConversation = async (req, res, next) => {
         });
 
         if (conversation) {
-          const { unreadCount, latestMessage } = await getConversationMeta(conversation.id, studentId);
+          const { unreadCount, latestMessage } = await getConversationMeta(conversation.id, currentUserId);
           return res.status(200).json({
             success: true,
             message: 'Lấy cuộc trò chuyện thành công',
-            data: formatConversationForUser(conversation, studentId, unreadCount, latestMessage),
+            data: formatConversationForUser(conversation, currentUserId, unreadCount, latestMessage),
           });
         }
       }

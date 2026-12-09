@@ -216,16 +216,39 @@ function parseFrontCCCD(rawText) {
     result.gender = standaloneGender[1].toLowerCase() === 'nữ' ? 'Nữ' : 'Nam';
   }
 
-  // 5. Nơi thường trú
-  const resMatch = cleanText.match(
-    /(?:Nơi\s*thường\s*trú|Place\s*of\s*residence|Thường\s*trú)(?:\s*\/\s*Place\s*of\s*residence)?[^\S\n]*[:.\-]*[^\S\n]*(?:\n[^\S\n]*)?([^\n]+(?:\n[^\n]+)?)/i
+  // 5. Nơi thường trú (hỗ trợ địa chỉ 2+ dòng và lọc nhãn "Có giá trị đến" bị OCR xen giữa)
+  const resLabelMatch = cleanText.match(
+    /(?:Nơi\s*thường\s*trú|Place\s*of\s*residence|Thường\s*trú)(?:\s*\/\s*Place\s*of\s*residence)?[^\S\n]*[:.\-]*[^\S\n]*/i
   );
-  if (resMatch) {
-    let residence = resMatch[1]
-      .replace(/\n/g, ', ')
-      .replace(/Có giá trị đến.*/is, '')
-      .replace(/Date of expiry.*/is, '')
-      .trim();
+  if (resLabelMatch) {
+    const afterLabel = cleanText.slice(resLabelMatch.index + resLabelMatch[0].length);
+    const rawLines = afterLabel.split('\n').slice(0, 5);
+    const addrParts = [];
+    for (const rawLine of rawLines) {
+      let line = rawLine
+        .replace(/c[oóòỏõọ]\s*gi[aáàảãạ]\s*tr[iịìỉĩ]\s*[dđ][eêếềểễệ]n.*/iu, '')
+        .replace(/date\s*of\s*expiry.*/i, '')
+        .replace(/^\/?\s*Place\s+of\s+residence\s*[:.\-]*/i, '')
+        .trim();
+      if (!line) continue;
+      // Bỏ qua dòng chỉ chứa ngày hết hạn ở cột trái (dd/mm/yyyy)
+      if (/^\d{2}[\/\.-]\d{2}[\/\.-]\d{4}$/.test(line)) continue;
+      addrParts.push(line);
+      if (addrParts.length >= 2 && /(?:TP\.?|Thành\s*phố|Tỉnh)\s+\S/i.test(line)) break;
+    }
+    let residence = '';
+    for (const part of addrParts) {
+      if (!residence) {
+        residence = part;
+      } else if (
+        residence.endsWith(',') ||
+        /^(?:Phường|P\.|Xã|Thị\s*trấn|Quận|Q\.|Huyện|Thị\s*xã|TP\.?|Thành\s*phố|Tỉnh)\b/i.test(part)
+      ) {
+        residence = `${residence.replace(/,\s*$/, '')}, ${part}`;
+      } else {
+        residence = `${residence} ${part}`;
+      }
+    }
     residence = residence.replace(/^[,\s:.-]+|[,\s:.-]+$/g, '');
     if (residence.length > 5 && !/^\/?\s*Place\s+of/i.test(residence)) {
       result.place_of_residence = residence;

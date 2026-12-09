@@ -542,7 +542,7 @@ const checkStudentRoomAppointment = async (req, res, next) => {
  * Sinh viên đổi ngày/giờ lịch hẹn xem phòng
  */
 const rescheduleAppointment = async (req, res, next) => {
-  const { appointment_date, start_time, end_time, student_note } = req.body || {};
+  const { appointment_date, start_time, end_time, student_note, landlord_note } = req.body || {};
   const slot = parseAndValidateSlot(appointment_date, start_time, end_time);
   if (slot.error) {
     return res.status(400).json({ success: false, message: slot.error });
@@ -551,11 +551,11 @@ const rescheduleAppointment = async (req, res, next) => {
 
   const transaction = await sequelize.transaction();
   try {
-    const studentId = req.user.id;
+    const isLandlord = req.user.role === 'LANDLORD';
     const { id } = req.params;
 
     const appointment = await Appointment.findOne({
-      where: { id, student_id: studentId },
+      where: isLandlord ? { id, landlord_id: req.user.id } : { id, student_id: req.user.id },
       transaction,
     });
     if (!appointment) {
@@ -607,22 +607,27 @@ const rescheduleAppointment = async (req, res, next) => {
     appointment.appointment_date = appointment_date;
     appointment.start_time = reqStartTime;
     appointment.end_time = reqEndTime;
-    if (student_note !== undefined) appointment.student_note = student_note;
-    appointment.status = 'PENDING';
+    if (!isLandlord && student_note !== undefined) appointment.student_note = student_note;
+    appointment.status = isLandlord ? 'CONFIRMED' : 'PENDING';
     await appointment.save({ transaction });
     await transaction.commit();
 
+    const noteSuffix = isLandlord && landlord_note ? ` Ghi chú: ${String(landlord_note).trim()}` : '';
     createNotification({
-      userId: appointment.landlord_id,
-      title: 'Yêu cầu đổi lịch hẹn',
-      body: `Sinh viên đã đổi lịch xem phòng sang ${appointment_date} lúc ${reqStartTime.slice(0, 5)}.`,
+      userId: isLandlord ? appointment.student_id : appointment.landlord_id,
+      title: isLandlord ? 'Chủ trọ đã đổi lịch hẹn' : 'Yêu cầu đổi lịch hẹn',
+      body: isLandlord
+        ? `Chủ trọ đã đổi lịch xem phòng sang ${appointment_date} lúc ${reqStartTime.slice(0, 5)}.${noteSuffix}`
+        : `Sinh viên đã đổi lịch xem phòng sang ${appointment_date} lúc ${reqStartTime.slice(0, 5)}.`,
       type: 'APPOINTMENT',
       referenceId: appointment.id,
     });
 
     return res.json({
       success: true,
-      message: 'Đổi lịch hẹn thành công! Đang chờ chủ trọ xác nhận lại.',
+      message: isLandlord
+        ? 'Đổi lịch hẹn thành công!'
+        : 'Đổi lịch hẹn thành công! Đang chờ chủ trọ xác nhận lại.',
       data: {
         id: appointment.id,
         appointment_date: appointment.appointment_date,

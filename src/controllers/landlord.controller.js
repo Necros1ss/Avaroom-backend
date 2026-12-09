@@ -107,7 +107,7 @@ const getLandlordAppointments = async (req, res, next) => {
         student: plain.student
           ? {
               ...plain.student,
-              phone_number: plain.status === 'CONFIRMED' ? plain.student.phone_number : null,
+              phone_number: ['CONFIRMED', 'COMPLETED'].includes(plain.status) ? plain.student.phone_number : null,
             }
           : null,
       };
@@ -199,7 +199,7 @@ const getLandlordAppointmentDetail = async (req, res, next) => {
         student: plain.student
           ? {
               ...plain.student,
-              phone_number: plain.status === 'CONFIRMED' ? plain.student.phone_number : null,
+              phone_number: ['CONFIRMED', 'COMPLETED'].includes(plain.status) ? plain.student.phone_number : null,
             }
           : null,
       },
@@ -326,6 +326,62 @@ const rejectAppointment = async (req, res, next) => {
 };
 
 /**
+ * PATCH /api/landlord/appointments/:id/complete
+ * Chủ trọ đánh dấu lịch hẹn đã xem / hoàn thành
+ */
+const completeAppointment = async (req, res, next) => {
+  try {
+    const landlordId = req.user.id;
+    const { id } = req.params;
+
+    if (!isPositiveInt(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'ID lịch hẹn không hợp lệ',
+      });
+    }
+
+    const appointment = await Appointment.findOne({
+      where: { id, landlord_id: landlordId },
+    });
+
+    if (!appointment) {
+      return res.status(404).json({
+        success: false,
+        message: 'Lịch hẹn không tồn tại hoặc bạn không có quyền cập nhật',
+      });
+    }
+
+    if (appointment.status !== 'CONFIRMED') {
+      return res.status(400).json({
+        success: false,
+        message: `Chỉ có thể hoàn thành lịch hẹn đã xác nhận (hiện tại: ${appointment.status})`,
+      });
+    }
+
+    appointment.status = 'COMPLETED';
+    await appointment.save();
+
+    createNotification({
+      userId: appointment.student_id,
+      title: 'Lịch hẹn xem phòng đã hoàn thành',
+      body: `Chủ trọ đã xác nhận hoàn thành buổi xem phòng ngày ${appointment.appointment_date} lúc ${appointment.start_time}.`,
+      type: 'APPOINTMENT',
+      referenceId: appointment.id,
+    });
+
+    return res.json({
+      success: true,
+      message: 'Đánh dấu hoàn thành lịch hẹn thành công',
+      data: { id: appointment.id, status: appointment.status },
+    });
+  } catch (error) {
+    console.error('❌ [completeAppointment Error]:', error);
+    next(error);
+  }
+};
+
+/**
  * GET /api/landlord/profile
  * Lấy profile của chủ trọ
  */
@@ -339,7 +395,18 @@ const getLandlordProfile = async (req, res, next) => {
         {
           model: LandlordUser,
           as: 'landlordProfile',
-          attributes: ['phone_number', 'contact_address'],
+          attributes: [
+            'phone_number',
+            'contact_address',
+            'identity_card_number',
+            'cccd_full_name',
+            'date_of_birth',
+            'gender',
+            'place_of_origin',
+            'place_of_residence',
+            'issue_date',
+            'issue_place',
+          ],
         },
       ],
       attributes: ['id', 'email', 'full_name', 'phone_number', 'avatar_url', 'role', 'status', 'created_at'],
@@ -550,6 +617,7 @@ module.exports = {
   getLandlordAppointmentDetail,
   confirmAppointment,
   rejectAppointment,
+  completeAppointment,
   getLandlordProfile,
   updateLandlordProfile,
   getPublicLandlordProfile,

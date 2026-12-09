@@ -80,9 +80,11 @@ const updatePreferencesValidation = [
   body('max_distance_km').optional().isFloat({ min: 0.5, max: 50 }).withMessage('max_distance_km phải từ 0.5 đến 50'),
   body('need_roommate').optional().isBoolean().withMessage('need_roommate phải là boolean'),
   body('preferred_roommate_gender').optional().isIn(['ANY', 'MALE', 'FEMALE']).withMessage('preferred_roommate_gender không hợp lệ'),
-  body('sleep_schedule').optional({ nullable: true }).isIn(['EARLY', 'NORMAL', 'NIGHT_OWL']).withMessage('sleep_schedule không hợp lệ'),
+  body('sleep_schedule').optional({ nullable: true }).isIn(['EARLY', 'NORMAL', 'LATE', 'NIGHT_OWL']).withMessage('sleep_schedule không hợp lệ'),
   body('smoking').optional().isBoolean().withMessage('smoking phải là boolean'),
   body('pets').optional().isBoolean().withMessage('pets phải là boolean'),
+  body('habits').optional().isArray().withMessage('habits phải là mảng'),
+  body('habits.*').optional().isString().withMessage('Mỗi thói quen phải là chuỗi'),
 ];
 
 const updateProfileValidation = [

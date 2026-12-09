@@ -8,6 +8,7 @@ const {
   getRooms,
   getRoomsOnMap,
   getRoomById,
+  compareRooms,
   uploadRoomImages,
   createRoom,
   updateRoom,
@@ -80,6 +81,9 @@ const createRoomValidation = [
   body('longitude').optional().isFloat({ min: -180, max: 180 }).withMessage('longitude không hợp lệ'),
   body('amenity_ids').optional().isArray().withMessage('amenity_ids phải là mảng'),
   body('amenity_ids.*').optional().isInt({ min: 1 }).withMessage('amenity_id không hợp lệ'),
+  body('gender_requirement').optional().isIn(['ANY', 'MALE', 'FEMALE']).withMessage('gender_requirement không hợp lệ'),
+  body('lifestyle_tags').optional().isArray().withMessage('lifestyle_tags phải là mảng'),
+  body('lifestyle_tags.*').optional().isString().withMessage('Mỗi lifestyle_tag phải là chuỗi'),
 ];
 
 const updateRoomValidation = [
@@ -98,6 +102,9 @@ const updateRoomValidation = [
   body('longitude').optional().isFloat({ min: -180, max: 180 }).withMessage('longitude không hợp lệ'),
   body('amenity_ids').optional().isArray().withMessage('amenity_ids phải là mảng'),
   body('amenity_ids.*').optional().isInt({ min: 1 }).withMessage('amenity_id không hợp lệ'),
+  body('gender_requirement').optional().isIn(['ANY', 'MALE', 'FEMALE']).withMessage('gender_requirement không hợp lệ'),
+  body('lifestyle_tags').optional().isArray().withMessage('lifestyle_tags phải là mảng'),
+  body('lifestyle_tags.*').optional().isString().withMessage('Mỗi lifestyle_tag phải là chuỗi'),
 ];
 
 // ─── LANDLORD ONLY (Đặt /landlord/my-rooms & /upload-images trước /:id) ──────
@@ -107,6 +114,7 @@ router.post('/upload-images', auth, authorize('LANDLORD'), upload.array('images'
 // ─── PUBLIC (Sinh viên không cần đăng nhập để xem danh sách & chi tiết) ───────
 router.get('/', listRoomsValidation, validate, getRooms);                      // GET /api/rooms
 router.get('/map', mapRoomsValidation, validate, getRoomsOnMap);               // GET /api/rooms/map (Map View)
+router.get('/compare', compareRooms);                                          // GET /api/rooms/compare?ids=1,2
 router.get('/:id/reviews', idParamValidation, validate, getRoomReviews);       // GET /api/rooms/:id/reviews
 router.get('/:id', optionalAuth, idParamValidation, validate, getRoomById);    // GET /api/rooms/:id
 

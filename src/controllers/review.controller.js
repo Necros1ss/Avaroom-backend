@@ -1,4 +1,5 @@
-const { Review, Room, User } = require('../models');
+const { Op } = require('sequelize');
+const { Review, Room, User, Appointment } = require('../models');
 const { createNotification } = require('../services/notification.service');
 
 const formatReview = (review) => {
@@ -78,6 +79,21 @@ const createStudentReview = async (req, res, next) => {
     const room = await Room.findByPk(roomId);
     if (!room) {
       return res.status(404).json({ success: false, message: 'Phòng trọ không tồn tại' });
+    }
+
+    const eligibleAppointment = await Appointment.findOne({
+      where: {
+        room_id: roomId,
+        student_id: studentId,
+        status: { [Op.in]: ['CONFIRMED', 'COMPLETED'] },
+      },
+      attributes: ['id'],
+    });
+    if (!eligibleAppointment) {
+      return res.status(403).json({
+        success: false,
+        message: 'Bạn chỉ có thể đánh giá phòng sau khi đã đặt lịch và được xác nhận xem phòng',
+      });
     }
 
     let review = await Review.findOne({ where: { room_id: roomId, student_id: studentId } });

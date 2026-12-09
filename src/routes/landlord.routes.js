@@ -1,16 +1,18 @@
 const express = require('express');
 const router = express.Router();
-const { body } = require('express-validator');
+const { body, param } = require('express-validator');
 const upload = require('../middleware/upload.middleware');
 const { auth, authorize, authForEkyc } = require('../middleware/auth.middleware');
 const { ekycLimiter } = require('../middleware/rateLimiter');
 const validate = require('../middleware/validate');
 const { verifyLandlordEkyc } = require('../controllers/id.controller');
+const { rescheduleAppointment } = require('../controllers/appointment.controller');
 const {
   getLandlordAppointments,
   getLandlordAppointmentDetail,
   confirmAppointment,
   rejectAppointment,
+  completeAppointment,
   getLandlordProfile,
   updateLandlordProfile,
   getPublicLandlordProfile,
@@ -55,10 +57,19 @@ router.get('/stats', getLandlordStats);
 router.get('/reviews', getLandlordReviews);
 router.patch('/reviews/:id/reply', replyToReview);
 
+const rescheduleAppointmentValidation = [
+  param('id').isInt({ min: 1 }).withMessage('ID lịch hẹn không hợp lệ'),
+  body('appointment_date').matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('Định dạng ngày hẹn không hợp lệ (YYYY-MM-DD)'),
+  body('start_time').matches(/^\d{1,2}:\d{2}(:\d{2})?$/).withMessage('start_time không hợp lệ (HH:mm)'),
+  body('end_time').optional({ nullable: true }).matches(/^\d{1,2}:\d{2}(:\d{2})?$/).withMessage('end_time không hợp lệ (HH:mm)'),
+];
+
 // Appointments management
 router.get('/appointments', getLandlordAppointments);
 router.get('/appointments/:id', getLandlordAppointmentDetail);
 router.patch('/appointments/:id/confirm', confirmAppointment);
 router.patch('/appointments/:id/reject', rejectAppointment);
+router.patch('/appointments/:id/complete', completeAppointment);
+router.patch('/appointments/:id/reschedule', rescheduleAppointmentValidation, validate, rescheduleAppointment);
 
 module.exports = router;

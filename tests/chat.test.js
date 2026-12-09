@@ -230,3 +230,76 @@ test('createOrGetConversation: allows STUDENT-to-STUDENT chat and matches existi
     Message.findOne = origFindMsg;
   }
 });
+
+test('createOrGetConversation: allows LANDLORD to initiate chat with STUDENT and rejects LANDLORD-to-LANDLORD', async () => {
+  const origFindUser = User.findByPk;
+  const origFindConv = Conversation.findOne;
+  const origCreateConv = Conversation.create;
+  const origFindByPkConv = Conversation.findByPk;
+  const origTx = sequelize.transaction;
+  let capturedWhere = null;
+  let createdPayload = null;
+
+  try {
+    User.findByPk = async (id) => {
+      if (Number(id) === 12) {
+        return { id: '12', full_name: 'Sinh viên A', phone_number: '0901234567', role: 'STUDENT', status: 'ACTIVE' };
+      }
+      return { id: String(id), full_name: 'Chủ trọ khác', role: 'LANDLORD', status: 'ACTIVE' };
+    };
+    Conversation.findOne = async ({ where }) => {
+      capturedWhere = where;
+      return null;
+    };
+    sequelize.transaction = async () => ({
+      commit: async () => {},
+      rollback: async () => {},
+    });
+    Conversation.create = async (payload) => {
+      createdPayload = payload;
+      return { id: '91', ...payload };
+    };
+    Conversation.findByPk = async () => ({
+      id: '91',
+      student_id: '12',
+      landlord_id: '20',
+      room_id: null,
+      student: { id: '12', full_name: 'Sinh viên A', phone_number: '0901234567', role: 'STUDENT' },
+      landlord: { id: '20', full_name: 'Chủ trọ B', phone_number: '0988888888', role: 'LANDLORD' },
+      room: null,
+    });
+
+    // 1. LANDLORD -> STUDENT succeeds (201)
+    let statusCode = 0;
+    let jsonBody = null;
+    await createOrGetConversation(
+      { userId: '20', user: { role: 'LANDLORD' }, body: { student_id: 12 } },
+      { status(code) { statusCode = code; return this; }, json(p) { jsonBody = p; return this; } },
+      (err) => { throw err; }
+    );
+
+    assert.equal(statusCode, 201);
+    assert.equal(jsonBody.success, true);
+    assert.equal(jsonBody.data.id, '91');
+    assert.equal(jsonBody.data.partner.id, '12');
+    assert.equal(createdPayload.student_id, 12);
+    assert.equal(createdPayload.landlord_id, '20');
+    const orSymbol = Object.getOwnPropertySymbols(capturedWhere)[0];
+    assert.equal(capturedWhere[orSymbol].length, 2);
+
+    // 2. LANDLORD -> LANDLORD rejected (400)
+    let badStatus = 0;
+    await createOrGetConversation(
+      { userId: '20', user: { role: 'LANDLORD' }, body: { recipient_id: 30 } },
+      { status(code) { badStatus = code; return this; }, json() { return this; } },
+      (err) => { throw err; }
+    );
+    assert.equal(badStatus, 400);
+  } finally {
+    User.findByPk = origFindUser;
+    Conversation.findOne = origFindConv;
+    Conversation.create = origCreateConv;
+    Conversation.findByPk = origFindByPkConv;
+    sequelize.transaction = origTx;
+  }
+});
