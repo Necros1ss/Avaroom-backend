@@ -874,6 +874,10 @@ const deleteRoom = async (req, res, next) => {
  */
 const getMyRooms = async (req, res, next) => {
   try {
+    const limitNum = Math.min(100, Math.max(1, parseInt(req.query && req.query.limit, 10) || 50));
+    const pageNum = Math.max(1, parseInt(req.query && req.query.page, 10) || 1);
+    const offset = (pageNum - 1) * limitNum;
+
     const rooms = await Room.findAll({
       where: { landlord_id: req.user.id },
       include: [
@@ -891,6 +895,8 @@ const getMyRooms = async (req, res, next) => {
         },
       ],
       order: [['created_at', 'DESC']],
+      limit: limitNum,
+      offset,
     });
 
     await attachReviewStats(rooms);

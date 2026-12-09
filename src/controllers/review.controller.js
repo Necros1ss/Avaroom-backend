@@ -44,6 +44,10 @@ const computeSummary = (reviews) => {
 const getRoomReviews = async (req, res, next) => {
   try {
     const roomId = Number(req.params.id);
+    const limitNum = Math.min(100, Math.max(1, parseInt(req.query && req.query.limit, 10) || 50));
+    const pageNum = Math.max(1, parseInt(req.query && req.query.page, 10) || 1);
+    const offset = (pageNum - 1) * limitNum;
+
     const reviews = await Review.findAll({
       where: { room_id: roomId },
       include: [
@@ -51,6 +55,8 @@ const getRoomReviews = async (req, res, next) => {
         { model: Room, as: 'room', attributes: ['id', 'title'] },
       ],
       order: [['created_at', 'DESC']],
+      limit: limitNum,
+      offset,
     });
     const formatted = reviews.map(formatReview);
     return res.json({
@@ -142,6 +148,10 @@ const createStudentReview = async (req, res, next) => {
 const getLandlordReviews = async (req, res, next) => {
   try {
     const landlordId = req.user.id;
+    const limitNum = Math.min(100, Math.max(1, parseInt(req.query && req.query.limit, 10) || 50));
+    const pageNum = Math.max(1, parseInt(req.query && req.query.page, 10) || 1);
+    const offset = (pageNum - 1) * limitNum;
+
     const reviews = await Review.findAll({
       include: [
         {
@@ -154,6 +164,8 @@ const getLandlordReviews = async (req, res, next) => {
         { model: User, as: 'student', attributes: ['id', 'full_name', 'avatar_url'] },
       ],
       order: [['created_at', 'DESC']],
+      limit: limitNum,
+      offset,
     });
     const formatted = reviews.map(formatReview);
     return res.json({
