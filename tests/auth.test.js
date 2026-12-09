@@ -233,3 +233,31 @@ test('deleteAccount: anonymizes user, revokes refresh tokens, deletes device tok
     Room.update = orig.roomUpdate;
   }
 });
+
+test('logout: revokes RefreshToken and deletes DeviceToken (specific fcm_token or all user tokens)', async () => {
+  const { logout } = require('../src/controllers/auth.controller');
+  const origRtUpdate = RefreshToken.update;
+  const origDtDestroy = DeviceToken.destroy;
+  const destroyCalls = [];
+
+  try {
+    RefreshToken.update = async () => [1];
+    DeviceToken.destroy = async (opts) => {
+      destroyCalls.push(opts.where);
+      return 1;
+    };
+
+    const res1 = createMockRes();
+    await logout({ userId: 77, body: { refresh_token: 'rt1', fcm_token: 'fcm-abc' } }, res1, (e) => { throw e; });
+    assert.equal(res1.statusCode, 200);
+    assert.deepEqual(destroyCalls[0], { user_id: 77, fcm_token: 'fcm-abc' });
+
+    const res2 = createMockRes();
+    await logout({ userId: 77, body: {} }, res2, (e) => { throw e; });
+    assert.equal(res2.statusCode, 200);
+    assert.deepEqual(destroyCalls[1], { user_id: 77 });
+  } finally {
+    RefreshToken.update = origRtUpdate;
+    DeviceToken.destroy = origDtDestroy;
+  }
+});

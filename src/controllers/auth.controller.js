@@ -320,12 +320,17 @@ const refreshToken = async (req, res, next) => {
  */
 const logout = async (req, res, next) => {
   try {
-    const { refresh_token } = req.body || {};
+    const { refresh_token, fcm_token } = req.body || {};
     const where = refresh_token
       ? { token: refresh_token, user_id: req.userId }
       : { user_id: req.userId, is_revoked: false };
 
     await RefreshToken.update({ is_revoked: true }, { where });
+    await DeviceToken.destroy({
+      where: fcm_token
+        ? { user_id: req.userId, fcm_token: String(fcm_token).trim() }
+        : { user_id: req.userId },
+    });
 
     res.json({
       success: true,

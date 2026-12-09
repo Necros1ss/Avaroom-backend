@@ -4,8 +4,11 @@ const path = require('path');
 const envFile = process.env.ENV_FILE || (process.env.NODE_ENV === 'test' ? '.env.test.local' : '.env');
 dotenv.config({ path: path.resolve(process.cwd(), envFile) });
 
-if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
-  throw new Error('FATAL: JWT_SECRET environment variable must be set in production');
+if (process.env.NODE_ENV === 'production') {
+  const secret = process.env.JWT_SECRET || '';
+  if (!secret || secret.length < 32 || secret === 'avaroom-jwt-secret-key-32-chars-min') {
+    throw new Error('FATAL: JWT_SECRET in production must be set, >= 32 chars, and not the default dev secret');
+  }
 }
 
 const ocrApiKeys = Array.from(

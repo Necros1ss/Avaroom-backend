@@ -58,6 +58,24 @@ async function createNotification({ userId, title, body, type = 'SYSTEM', refere
               notification_id: String(notif.id),
             },
           })
+          .then((batchRes) => {
+            const invalidTokens = [];
+            if (batchRes && Array.isArray(batchRes.responses)) {
+              batchRes.responses.forEach((resp, idx) => {
+                const code = resp && resp.error && resp.error.code;
+                if (
+                  code === 'messaging/registration-token-not-registered' ||
+                  code === 'messaging/invalid-registration-token'
+                ) {
+                  if (tokenList[idx]) invalidTokens.push(tokenList[idx]);
+                }
+              });
+            }
+            if (invalidTokens.length > 0) {
+              return DeviceToken.destroy({ where: { fcm_token: invalidTokens } });
+            }
+            return null;
+          })
           .catch((e) => console.warn('⚠️ FCM sendEachForMulticast error:', e.message));
       }
     }

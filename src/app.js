@@ -32,6 +32,9 @@ app.set('io', io);
 const corsOrigins = env.CORS_ORIGIN === '*'
   ? '*'
   : env.CORS_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean);
+if (env.NODE_ENV === 'production' && corsOrigins === '*') {
+  console.warn('⚠️ [Security] CORS_ORIGIN="*" trong môi trường production. Nên cấu hình domain cụ thể.');
+}
 
 // Middleware
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
