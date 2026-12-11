@@ -1,4 +1,7 @@
 const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const multer = require('multer');
 const router = express.Router();
 const { auth, authorize } = require('../middleware/auth.middleware');
 const {
@@ -6,10 +9,28 @@ const {
   getConversations,
   getConversationDetail,
   sendMessage,
+  uploadChatMedia,
   getMessages,
   markMessagesAsRead,
   getTotalUnreadCount,
 } = require('../controllers/chat.controller');
+
+const chatUploadDir = path.join(__dirname, '../../uploads/chat');
+if (!fs.existsSync(chatUploadDir)) fs.mkdirSync(chatUploadDir, { recursive: true });
+const chatUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, chatUploadDir),
+    filename: (req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase() || '.bin';
+      cb(null, `chat_${req.userId || 'u'}_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`);
+    },
+  }),
+  limits: { fileSize: 25 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = file.mimetype && (file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/'));
+    cb(ok ? null : new Error('Chỉ hỗ trợ tệp ảnh hoặc video'), ok);
+  },
+});
 
 // Tất cả các API Chat đều yêu cầu Bearer JWT và vai trò STUDENT hoặc LANDLORD
 router.use(auth, authorize('STUDENT', 'LANDLORD'));
@@ -40,6 +61,9 @@ const sendMessageRateLimit = (req, res, next) => {
   }
   next();
 };
+
+// Upload ảnh/video đính kèm trong chat
+router.post('/upload-media', chatUpload.single('file'), uploadChatMedia);
 
 // ─── Group B: Message APIs ──────────────────────────────────────────────────
 // Gửi tin nhắn mới vào cuộc trò chuyện (STUDENT / LANDLORD)

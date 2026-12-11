@@ -34,6 +34,16 @@ Message.init(
     content: {
       type: DataTypes.TEXT,
       allowNull: false,
+      defaultValue: '',
+    },
+    message_type: {
+      type: DataTypes.STRING(20),
+      allowNull: false,
+      defaultValue: 'TEXT',
+    },
+    media_url: {
+      type: DataTypes.TEXT,
+      allowNull: true,
     },
     is_delivered: {
       type: DataTypes.BOOLEAN,

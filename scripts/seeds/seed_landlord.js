@@ -23,6 +23,7 @@ const LandlordUser = require('../../src/models/LandlordUser');
     });
 
     if (!created) {
+      user.full_name = 'Chủ Trọ Demo';
       user.password_hash = '1';
       user.role = 'LANDLORD';
       user.status = 'ACTIVE';

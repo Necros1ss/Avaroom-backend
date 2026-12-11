@@ -279,8 +279,18 @@ const formatRoomForApp = (room) => {
   const thumbnailUrl = coverImg ? resolveImageUrl(coverImg.image_url) : null;
   const imageUrls = images.map(img => resolveImageUrl(img.image_url));
 
-  // Ghép địa chỉ đầy đủ: số nhà + đường, phường/xã, quận/huyện, tỉnh/TP
-  const addressParts = [plain.street_address, plain.ward, plain.district, plain.province].filter(Boolean);
+  // Ghép địa chỉ đầy đủ: số nhà + đường, phường/xã, quận/huyện, tỉnh/TP (loại bỏ trùng lặp kể cả khi gộp trong 1 chuỗi)
+  const seenParts = new Set();
+  const addressParts = [plain.street_address, plain.ward, plain.district, plain.province]
+    .flatMap((p) => (p != null ? String(p).split(',') : []))
+    .map((p) => p.trim())
+    .filter((p) => {
+      if (!p) return false;
+      const key = p.toLowerCase();
+      if (seenParts.has(key)) return false;
+      seenParts.add(key);
+      return true;
+    });
   const fullAddress = addressParts.join(', ');
 
   // Tiện nghi (nếu có nạp qua amenities)
@@ -691,10 +701,10 @@ const createRoom = async (req, res, next) => {
         area_sqm: Number(area_sqm) || 20,
         available_slots: validSlots,
         max_occupants: Number(max_occupants) || 2,
-        province: province || 'TP. Hồ Chí Minh',
-        district,
-        ward: ward || '',
-        street_address,
+        province: (province || 'TP. Hồ Chí Minh').trim(),
+        district: district != null ? String(district).trim() : '',
+        ward: (ward || '').trim(),
+        street_address: street_address != null ? String(street_address).trim() : '',
         latitude: Number(latitude) || 10.7769,
         longitude: Number(longitude) || 106.7009,
         room_type: room_type || 'PRIVATE_ROOM',
@@ -766,8 +776,12 @@ const updateRoom = async (req, res, next) => {
       'room_type', 'room_status',
     ];
 
+    const addressFields = new Set(['province', 'district', 'ward', 'street_address']);
     fields.forEach((f) => {
-      if (req.body[f] !== undefined) room[f] = req.body[f];
+      if (req.body[f] !== undefined) {
+        const val = req.body[f];
+        room[f] = addressFields.has(f) && typeof val === 'string' ? val.trim() : val;
+      }
     });
     if (req.body.available_slots !== undefined) {
       room.available_slots = normalizeAvailableSlots(req.body.available_slots);

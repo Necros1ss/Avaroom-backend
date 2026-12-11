@@ -46,14 +46,22 @@ const getOtherParticipantId = (conversation, userId) =>
     ? Number(conversation.landlord_id)
     : Number(conversation.student_id);
 
-const sendChatMessage = async ({ io, conversationId, senderId, content }) => {
+const sendChatMessage = async ({ io, conversationId, senderId, content, messageType = 'TEXT', mediaUrl = null }) => {
   if (!isPositiveInt(conversationId)) {
     return { ok: false, status: 400, error: 'BAD_REQUEST', message: 'conversation_id không hợp lệ' };
   }
-  if (!content || typeof content !== 'string' || content.trim().length === 0) {
+  const normalizedType = ['IMAGE', 'VIDEO'].includes(String(messageType || '').toUpperCase())
+    ? String(messageType).toUpperCase()
+    : 'TEXT';
+  const cleanMediaUrl = typeof mediaUrl === 'string' && mediaUrl.trim().length > 0 ? mediaUrl.trim() : null;
+  const trimmedContent = typeof content === 'string' ? content.trim() : '';
+
+  if (normalizedType === 'TEXT' && trimmedContent.length === 0) {
     return { ok: false, status: 400, error: 'BAD_REQUEST', message: 'Nội dung tin nhắn không được để trống' };
   }
-  const trimmedContent = content.trim();
+  if (normalizedType !== 'TEXT' && !cleanMediaUrl) {
+    return { ok: false, status: 400, error: 'BAD_REQUEST', message: 'Thiếu đường dẫn tệp đính kèm' };
+  }
   if (trimmedContent.length > 2000) {
     return { ok: false, status: 400, error: 'BAD_REQUEST', message: 'Nội dung tin nhắn tối đa 2000 ký tự' };
   }
@@ -77,6 +85,8 @@ const sendChatMessage = async ({ io, conversationId, senderId, content }) => {
         conversation_id: conversation.id,
         sender_id: senderId,
         content: trimmedContent,
+        message_type: normalizedType,
+        media_url: cleanMediaUrl,
         is_delivered: delivered,
         is_read: false,
       },
@@ -90,11 +100,17 @@ const sendChatMessage = async ({ io, conversationId, senderId, content }) => {
     return { ok: false, status: 500, error: 'DATABASE_ERROR', message: 'Không thể lưu tin nhắn vào cơ sở dữ liệu' };
   }
 
+  const { resolveImageUrl } = require('../controllers/room.controller');
+  const resolvedMedia = createdMessage.media_url ? resolveImageUrl(createdMessage.media_url) : null;
+  const previewText = trimmedContent || (normalizedType === 'VIDEO' ? '[Video]' : normalizedType === 'IMAGE' ? '[Hình ảnh]' : '');
+
   const messagePayload = {
     id: createdMessage.id,
     conversation_id: createdMessage.conversation_id,
     sender_id: createdMessage.sender_id,
     content: createdMessage.content,
+    message_type: createdMessage.message_type || 'TEXT',
+    media_url: resolvedMedia,
     is_delivered: Boolean(createdMessage.is_delivered),
     is_read: Boolean(createdMessage.is_read),
     created_at: createdMessage.created_at,
@@ -106,7 +122,9 @@ const sendChatMessage = async ({ io, conversationId, senderId, content }) => {
       conversation_id: Number(conversation.id),
       last_message: {
         id: createdMessage.id,
-        content: createdMessage.content,
+        content: previewText,
+        message_type: createdMessage.message_type || 'TEXT',
+        media_url: resolvedMedia,
         sender_id: createdMessage.sender_id,
         is_delivered: Boolean(createdMessage.is_delivered),
         is_read: Boolean(createdMessage.is_read),

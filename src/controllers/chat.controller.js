@@ -48,6 +48,7 @@ const formatRoomInfo = (room) => {
     id: plain.id,
     title: plain.title,
     price: Math.round(Number(plain.price) || 0),
+    area: plain.area_sqm != null ? Number(plain.area_sqm) : (plain.area != null ? Number(plain.area) : null),
     district: plain.district,
     city: plain.province,
     address: addressParts.join(', '),
@@ -545,6 +546,8 @@ const sendMessage = async (req, res, next) => {
       conversationId: req.params.conversationId,
       senderId: req.userId,
       content: req.body?.content,
+      messageType: req.body?.message_type,
+      mediaUrl: req.body?.media_url,
     });
 
     if (!result.ok) {
@@ -625,6 +628,8 @@ const getMessages = async (req, res, next) => {
       conversation_id: msg.conversation_id,
       sender_id: msg.sender_id,
       content: msg.content,
+      message_type: msg.message_type || 'TEXT',
+      media_url: msg.media_url ? resolveImageUrl(msg.media_url) : null,
       is_delivered: Boolean(msg.is_delivered || msg.is_read),
       is_read: Boolean(msg.is_read),
       created_at: msg.created_at,
@@ -740,11 +745,29 @@ const getTotalUnreadCount = async (req, res, next) => {
   }
 };
 
+const uploadChatMedia = (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ success: false, message: 'Vui lòng chọn ảnh hoặc video để gửi' });
+  }
+  const isVideo = req.file.mimetype && req.file.mimetype.startsWith('video/');
+  const relativeUrl = `/uploads/chat/${req.file.filename}`;
+  return res.status(201).json({
+    success: true,
+    message: 'Tải tệp lên thành công',
+    data: {
+      url: relativeUrl,
+      full_url: resolveImageUrl(relativeUrl),
+      media_type: isVideo ? 'VIDEO' : 'IMAGE',
+    },
+  });
+};
+
 module.exports = {
   createOrGetConversation,
   getConversations,
   getConversationDetail,
   sendMessage,
+  uploadChatMedia,
   getMessages,
   markMessagesAsRead,
   getTotalUnreadCount,
