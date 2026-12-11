@@ -16,10 +16,21 @@ const {
 } = require('../controllers/chat.controller');
 
 const chatUploadDir = path.join(__dirname, '../../uploads/chat');
-if (!fs.existsSync(chatUploadDir)) fs.mkdirSync(chatUploadDir, { recursive: true });
+const ensureChatUploadDir = () => {
+  if (!fs.existsSync(chatUploadDir)) {
+    fs.mkdirSync(chatUploadDir, { recursive: true });
+  }
+};
 const chatUpload = multer({
   storage: multer.diskStorage({
-    destination: (req, file, cb) => cb(null, chatUploadDir),
+    destination: (req, file, cb) => {
+      try {
+        ensureChatUploadDir();
+        cb(null, chatUploadDir);
+      } catch (err) {
+        cb(err);
+      }
+    },
     filename: (req, file, cb) => {
       const ext = path.extname(file.originalname || '').toLowerCase() || '.bin';
       cb(null, `chat_${req.userId || 'u'}_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`);

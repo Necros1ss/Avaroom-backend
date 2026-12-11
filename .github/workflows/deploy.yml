@@ -46,6 +46,7 @@ jobs:
               fi
             done
             docker compose up -d --build backend
+            docker compose exec -T -u 0 backend sh -c "mkdir -p /app/uploads/rooms /app/uploads/chat && chown -R node:node /app/uploads" || true
             docker image prune -f
             for i in $(seq 1 15); do
               if docker compose exec -T backend node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then
