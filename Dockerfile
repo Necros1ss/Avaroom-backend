@@ -8,7 +8,7 @@ RUN npm ci --omit=dev
 
 # Copy toàn bộ mã nguồn và phân quyền thư mục upload cho user node
 COPY . .
-RUN mkdir -p /app/uploads/rooms && chown -R node:node /app
+RUN mkdir -p /app/uploads/rooms /app/uploads/chat && chown -R node:node /app
 
 USER node
 EXPOSE 3000
