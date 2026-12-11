@@ -332,6 +332,7 @@ const getConversations = async (req, res, next) => {
         { student_id: currentUserId },
         { landlord_id: currentUserId },
       ],
+      last_message_at: { [Op.ne]: null },
     };
 
     const { count, rows: conversations } = await Conversation.findAndCountAll({
