@@ -46,6 +46,6 @@ jobs:
               fi
             done
             docker compose up -d --build backend
-            docker compose exec -T backend node scripts/seeds/seed_universities.js
             docker image prune -f
+            docker compose exec -T backend node --max-old-space-size=256 scripts/seeds/seed_universities.js
             echo "✅ Deploy, migration và seed thành công!"
