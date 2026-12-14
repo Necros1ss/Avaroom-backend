@@ -120,7 +120,7 @@ exports.getStats = async (req, res, next) => {
       }),
       User.findAll({ attributes: ['id', 'full_name', 'role', 'created_at'], order: [['created_at', 'DESC']], limit: 3, raw: true }),
       Room.findAll({ attributes: ['id', 'title', 'district', 'created_at'], order: [['created_at', 'DESC']], limit: 3, raw: true }),
-      RoomTenant.findAll({ attributes: ['id', 'room_id', 'created_at'], order: [['created_at', 'DESC']], limit: 2, raw: true }),
+      RoomTenant.findAll({ attributes: ['id', 'room_id', 'rented_at'], order: [['rented_at', 'DESC']], limit: 2, raw: true }),
       Review.findAll({ attributes: ['id', 'rating', 'created_at'], order: [['created_at', 'DESC']], limit: 2, raw: true }),
       Report.findAll({ attributes: ['id', 'reason', 'created_at'], order: [['created_at', 'DESC']], limit: 2, raw: true }),
     ]);
@@ -165,7 +165,7 @@ exports.getStats = async (req, res, next) => {
     const recentActivity = [
       ...recentUsers.map((u) => ({ type: 'user', text: `${u.full_name} (${u.role}) vừa đăng ký`, time: u.created_at })),
       ...recentRooms.map((r) => ({ type: 'room', text: `Phòng mới: ${r.title} (${r.district || 'TP.HCM'})`, time: r.created_at })),
-      ...recentTenants.map((t) => ({ type: 'tenant', text: `Chốt thuê phòng #${t.room_id} thành công`, time: t.created_at })),
+      ...recentTenants.map((t) => ({ type: 'tenant', text: `Chốt thuê phòng #${t.room_id} thành công`, time: t.rented_at })),
       ...recentReviews.map((rv) => ({ type: 'review', text: `Đánh giá mới: ${rv.rating} ★`, time: rv.created_at })),
       ...recentReports.map((rp) => ({ type: 'report', text: `Báo cáo mới: ${rp.reason || 'Vi phạm'}`, time: rp.created_at })),
     ]
