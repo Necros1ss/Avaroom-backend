@@ -10,8 +10,8 @@ const {
   RoomTenant,
   RoommatePost,
   Review,
-  sequelize,
 } = require('../models');
+const { sequelize } = require('../config/database');
 
 // 1. Dashboard stats
 exports.getStats = async (req, res, next) => {
