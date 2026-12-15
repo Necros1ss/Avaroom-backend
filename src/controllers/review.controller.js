@@ -1,4 +1,5 @@
 const { Op } = require('sequelize');
+const { sequelize } = require('../config/database');
 const { Review, Room, User, Appointment, RoomTenant } = require('../models');
 const { createNotification } = require('../services/notification.service');
 
@@ -171,6 +172,23 @@ const getLandlordReviews = async (req, res, next) => {
     const pageNum = Math.max(1, parseInt(req.query && req.query.page, 10) || 1);
     const offset = (pageNum - 1) * limitNum;
 
+    const [aggRow] = await Review.findAll({
+      include: [
+        {
+          model: Room,
+          as: 'room',
+          where: { landlord_id: landlordId },
+          attributes: [],
+          required: true,
+        },
+      ],
+      attributes: [
+        [sequelize.fn('COUNT', sequelize.col('Review.id')), 'review_count'],
+        [sequelize.fn('AVG', sequelize.col('Review.rating')), 'average_rating'],
+      ],
+      raw: true,
+    });
+
     const reviews = await Review.findAll({
       include: [
         {
@@ -187,15 +205,18 @@ const getLandlordReviews = async (req, res, next) => {
       offset,
     });
     const formatted = reviews.map(formatReview);
-    const canReview = req.user && req.user.id
-      ? await canStudentReviewRoom(req.user.id, roomId)
-      : false;
+    const summary = aggRow && aggRow.review_count !== undefined
+      ? {
+          average_rating: Math.round(Number(aggRow.average_rating || 0) * 10) / 10,
+          review_count: Number(aggRow.review_count || 0),
+        }
+      : computeSummary(formatted);
     return res.json({
       success: true,
       data: {
         reviews: formatted,
-        summary: computeSummary(formatted),
-        can_review: canReview,
+        summary,
+        can_review: false,
       },
     });
   } catch (error) {
