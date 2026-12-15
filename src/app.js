@@ -7,6 +7,8 @@ const morgan = require('morgan');
 
 const env = require('./config/env');
 const { connectDB, sequelize } = require('./config/database');
+const { Op } = require('sequelize');
+const RefreshToken = require('./models/RefreshToken');
 const { errorHandler, notFound } = require('./middleware/errorHandler');
 const initSocket = require('./socket');
 
@@ -83,6 +85,26 @@ app.use(errorHandler);
 const startServer = async () => {
   try {
     await connectDB();
+
+    if (env.NODE_ENV !== 'test') {
+      const pruneRefreshTokens = async () => {
+        try {
+          const cutoff = new Date(Date.now() - 30 * 86_400_000);
+          await RefreshToken.destroy({
+            where: {
+              [Op.or]: [
+                { expires_at: { [Op.lt]: new Date() } },
+                { is_revoked: true, created_at: { [Op.lt]: cutoff } },
+              ],
+            },
+          });
+        } catch (err) {
+          console.error('⚠️ [Cleanup] Lỗi dọn refresh_tokens:', err.message);
+        }
+      };
+      pruneRefreshTokens();
+      setInterval(pruneRefreshTokens, 24 * 60 * 60 * 1000).unref();
+    }
 
     const PORT = env.PORT || 3000;
     server.listen(PORT, () => {

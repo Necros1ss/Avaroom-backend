@@ -10,6 +10,7 @@ const {
   RoomTenant,
   RoommatePost,
   Review,
+  RefreshToken,
 } = require('../models');
 const { sequelize } = require('../config/database');
 
@@ -424,7 +425,14 @@ exports.updateUserStatus = async (req, res, next) => {
     const user = await User.findByPk(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'Không tìm thấy người dùng' });
 
-    await user.update({ status });
+    const patch = { status };
+    if (status === 'SUSPENDED') {
+      patch.token_version = (user.token_version || 0) + 1;
+    }
+    await user.update(patch);
+    if (status === 'SUSPENDED') {
+      await RefreshToken.update({ is_revoked: true }, { where: { user_id: user.id } });
+    }
     res.json({ success: true, message: `Đã cập nhật trạng thái thành ${status}`, data: user });
   } catch (err) {
     next(err);

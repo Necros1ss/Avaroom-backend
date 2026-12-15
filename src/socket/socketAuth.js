@@ -53,7 +53,7 @@ const socketAuth = async (socket, next) => {
 
     // Truy vấn thông tin người dùng từ cơ sở dữ liệu
     const user = await User.findByPk(decoded.id, {
-      attributes: ['id', 'email', 'full_name', 'role', 'status'],
+      attributes: ['id', 'email', 'full_name', 'role', 'status', 'token_version'],
     });
 
     if (!user) {
@@ -65,6 +65,12 @@ const socketAuth = async (socket, next) => {
     if (user.status !== 'ACTIVE') {
       const err = new Error('Authentication error: Account is not active');
       err.data = { code: 'ACCOUNT_INACTIVE', message: 'Tài khoản chưa được kích hoạt hoặc đang bị khóa' };
+      return next(err);
+    }
+
+    if ((decoded.v ?? 0) !== (user.token_version ?? 0)) {
+      const err = new Error('Authentication error: Token revoked');
+      err.data = { code: 'INVALID_TOKEN', message: 'Phiên đăng nhập đã bị thu hồi' };
       return next(err);
     }
 

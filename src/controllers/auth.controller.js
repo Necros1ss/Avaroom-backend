@@ -30,16 +30,26 @@ const issueAndSendOtp = async (email, transaction = null, purpose = 'RESET_PASSW
   await sendOtpMail(email, otpCode, purpose);
 };
 
+const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
+
+const parseDurationMs = (str, fallbackMs) => {
+  const match = /^(\d+)\s*([smhd])$/i.exec(String(str || '').trim());
+  if (!match) return fallbackMs;
+  const unit = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2].toLowerCase()];
+  return Number(match[1]) * unit;
+};
+
 const issueTokens = async (user, deviceInfo, transaction = null) => {
   const accessToken = user.generateAccessToken();
   const refreshTokenString = crypto.randomBytes(40).toString('hex');
-  const expiresAt = new Date();
-  expiresAt.setDate(expiresAt.getDate() + 7);
+  const expiresAt = new Date(
+    Date.now() + parseDurationMs(env.REFRESH_TOKEN_EXPIRES_IN, 7 * 86_400_000)
+  );
 
   await RefreshToken.create(
     {
       user_id: user.id,
-      token: refreshTokenString,
+      token: hashToken(refreshTokenString),
       device_info: deviceInfo || 'Unknown Device',
       expires_at: expiresAt,
     },
@@ -273,7 +283,7 @@ const refreshToken = async (req, res, next) => {
 
     const storedToken = await RefreshToken.findOne({
       where: {
-        token: refresh_token,
+        token: hashToken(refresh_token),
         is_revoked: false,
       },
       include: [{ model: User, as: 'user', required: true }],
@@ -322,10 +332,13 @@ const logout = async (req, res, next) => {
   try {
     const { refresh_token, fcm_token } = req.body || {};
     const where = refresh_token
-      ? { token: refresh_token, user_id: req.userId }
+      ? { token: hashToken(refresh_token), user_id: req.userId }
       : { user_id: req.userId, is_revoked: false };
 
     await RefreshToken.update({ is_revoked: true }, { where });
+    if (!refresh_token) {
+      await User.increment('token_version', { where: { id: req.userId } });
+    }
     await DeviceToken.destroy({
       where: fcm_token
         ? { user_id: req.userId, fcm_token: String(fcm_token).trim() }
@@ -362,6 +375,7 @@ const deleteAccount = async (req, res, next) => {
     user.full_name = 'Người dùng đã xóa';
     user.avatar_url = null;
     user.status = 'DELETED';
+    user.token_version = (user.token_version || 0) + 1;
     await user.save({ transaction });
 
     await RefreshToken.update(
@@ -642,12 +656,15 @@ const verifyOtp = async (req, res, next) => {
 };
 
 const resetPassword = async (req, res, next) => {
+  const transaction = await sequelize.transaction();
   try {
     const { reset_token, new_password } = req.body;
     if (!reset_token || !new_password) {
+      await transaction.rollback();
       return res.status(400).json({ success: false, message: 'Thiếu reset_token hoặc mật khẩu mới' });
     }
     if (new_password.length < 6) {
+      await transaction.rollback();
       return res.status(400).json({ success: false, message: 'Mật khẩu mới tối thiểu phải có 6 ký tự' });
     }
     const record = await PasswordResetOtp.findOne({
@@ -655,29 +672,36 @@ const resetPassword = async (req, res, next) => {
         reset_token,
         is_used: false,
       },
+      lock: transaction.LOCK.UPDATE,
+      transaction,
     });
     if (!record || new Date() > new Date(record.expires_at)) {
+      await transaction.rollback();
       return res.status(400).json({
         success: false,
         message: 'Phiên đặt lại mật khẩu không hợp lệ hoặc đã hết hạn',
       });
     }
-    const user = await User.findOne({ where: { email: record.email } });
+    const user = await User.findOne({ where: { email: record.email }, transaction });
     if (!user) {
+      await transaction.rollback();
       return res.status(404).json({ success: false, message: 'Không tìm thấy người dùng' });
     }
     // Cập nhật mật khẩu mới (hook beforeSave trong User.js sẽ tự động băm)
     user.password_hash = new_password;
-    await user.save();
+    user.token_version = (user.token_version || 0) + 1;
+    await user.save({ transaction });
     // Đánh dấu mã OTP đã sử dụng xong
-    await record.update({ is_used: true });
+    await record.update({ is_used: true }, { transaction });
     // Thu hồi toàn bộ Refresh Token cũ để ép đăng nhập lại trên mọi thiết bị
-    await RefreshToken.update({ is_revoked: true }, { where: { user_id: user.id } });
+    await RefreshToken.update({ is_revoked: true }, { where: { user_id: user.id }, transaction });
+    await transaction.commit();
     res.json({
       success: true,
       message: 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.',
     });
   } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
     next(error);
   }
 };
@@ -706,6 +730,7 @@ const changePassword = async (req, res, next) => {
     }
 
     user.password_hash = new_password;
+    user.token_version = (user.token_version || 0) + 1;
     await user.save();
 
     await RefreshToken.update({ is_revoked: true }, { where: { user_id: user.id } });

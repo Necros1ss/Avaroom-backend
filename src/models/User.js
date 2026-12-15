@@ -15,6 +15,7 @@ class User extends Model {
         id: this.id,
         email: this.email,
         role: this.role,
+        v: this.token_version ?? 0,
       },
       env.JWT_SECRET,
       { 
@@ -71,6 +72,11 @@ User.init(
       type: DataTypes.ENUM('ACTIVE', 'INACTIVE', 'SUSPENDED', 'DELETED'),
       allowNull: false,
       defaultValue: 'ACTIVE',
+    },
+    token_version: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
     },
   },
   {

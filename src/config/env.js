@@ -37,7 +37,7 @@ module.exports = {
 
   // JWT & Auth
   JWT_SECRET: process.env.JWT_SECRET || 'avaroom-jwt-secret-key-32-chars-min',
-  JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '1d',
+  JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '15m',
   REFRESH_TOKEN_EXPIRES_IN: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
 
   EMAIL_HOST: process.env.EMAIL_HOST || 'smtp.gmail.com',

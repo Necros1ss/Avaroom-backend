@@ -34,6 +34,13 @@ const auth = async (req, res, next) => {
       });
     }
 
+    if ((decoded.v ?? 0) !== (user.token_version ?? 0)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Phiên đăng nhập đã bị thu hồi, vui lòng đăng nhập lại',
+      });
+    }
+
     req.user = user;
     req.userId = user.id;
     next();
@@ -67,7 +74,7 @@ const optionalAuth = async (req, res, next) => {
     const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, env.JWT_SECRET);
     const user = await User.findByPk(decoded.id);
-    if (user && user.status === 'ACTIVE') {
+    if (user && user.status === 'ACTIVE' && (decoded.v ?? 0) === (user.token_version ?? 0)) {
       req.user = user;
       req.userId = user.id;
     }
@@ -132,6 +139,13 @@ const authForEkyc = async (req, res, next) => {
       return res.status(403).json({
         success: false,
         message: 'Tài khoản của bạn hiện đang bị khóa hoặc ngưng hoạt động',
+      });
+    }
+
+    if ((decoded.v ?? 0) !== (user.token_version ?? 0)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Phiên đăng nhập đã bị thu hồi, vui lòng đăng nhập lại',
       });
     }
 
